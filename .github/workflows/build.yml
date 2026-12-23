@@ -32,6 +32,8 @@ jobs:
         run: |
           SDK_SYSROOT="/tmp/pb-sdk/sdk/SDK-B288/usr/arm-obreey-linux-gnueabi/sysroot"
           SDK_LOCAL="$SDK_SYSROOT/usr/local"
+          mkdir -p /tmp/pb-libs
+          cp -a "$SDK_SYSROOT/usr/lib"/libsqlite3.so* /tmp/pb-libs/
           arm-linux-gnueabi-gcc -O2 -Wall -c src/db_fixer_online.c \
             -Isrc -I"$SDK_LOCAL/include" -o db_fixer_online.o
           arm-linux-gnueabi-gcc -O2 -Wall -c src/mylib_tracker.c \
@@ -39,7 +41,7 @@ jobs:
           arm-linux-gnueabi-g++ -O2 -Wall -std=c++17 src/bookshelf_stats.cpp \
             db_fixer_online.o mylib_tracker.o -o MyLib.app \
             -Isrc -I"$SDK_LOCAL/include" \
-            -L"$SDK_LOCAL/lib" -L"$SDK_SYSROOT/usr/lib" -linkview -lsqlite3 -ldl \
+            -L"$SDK_LOCAL/lib" -L/tmp/pb-libs -linkview -lsqlite3 -ldl \
             -Wl,--allow-shlib-undefined -Wl,-rpath,/ebrmain/lib
           rm -f db_fixer_online.o mylib_tracker.o
 
