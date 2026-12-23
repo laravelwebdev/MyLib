@@ -2186,7 +2186,7 @@ static void draw_overview_page(int W, int dock_y) {
     char dpct_buf[16];
     std::snprintf(dpct_buf, sizeof(dpct_buf), "%d%%", fin_pct);
     SetFont((fin_pct >= 100) ? f_small : f_title, BLACK);
-    DrawTextRect(donut_cx - r_in, donut_cy - 22, r_in * 2, 40, dpct_buf, ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(donut_cx - r_in, donut_cy - r_in, r_in * 2, r_in * 2, dpct_buf, ALIGN_CENTER | VALIGN_MIDDLE);
 
     char fin_buf[24], hrs_buf[24], lib_sub[64];
     std::snprintf(fin_buf, sizeof(fin_buf), "%d", g_stats.finished_books);
@@ -2536,21 +2536,21 @@ static void delete_collection(const std::string &cname) {
 
 static void draw_cover_action_menu(int W, int dock_y, int idx) {
     bool is_fav = (idx >= 0 && idx < static_cast<int>(all_books.size()) && all_books[idx].favorite != 0);
-    int pw = std::min(W - 140, 680);
-    int ph = 252;
+    int pw = std::min(W - 180, 560);
+    int row_h = 96;
+    int ph = row_h * 2;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_menu_box = {px, py, pw, ph};
-    r_menu_fav = {px + 36, py + 32, pw - 72, 84};
-    r_menu_coll = {px + 36, py + 136, pw - 72, 84};
+    r_menu_fav = {px, py, pw, row_h};
+    r_menu_coll = {px, py + row_h, pw, row_h};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
     DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
-    DrawRect(px + 2, py + 2, pw - 4, ph - 4, BLACK);
 
-    DrawLine(px + 36, py + 126, px + pw - 36, py + 126, LGRAY);
-    SetFont(f_title, BLACK);
+    DrawLine(px + 32, py + row_h, px + pw - 32, py + row_h, LGRAY);
+    SetFont(f_med, BLACK);
     DrawTextRect(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h,
                  is_fav ? "Remove from Favorite" : "Add to Favorite", ALIGN_CENTER | VALIGN_MIDDLE);
     DrawTextRect(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h,
@@ -2558,48 +2558,47 @@ static void draw_cover_action_menu(int W, int dock_y, int idx) {
 }
 
 static void draw_collection_popup(int W, int dock_y) {
-    int pw = std::min(W - 96, 880);
+    int pw = std::min(W - 96, 860);
     int rows = std::min(8, static_cast<int>(g_collections.size()));
-    int row_h = 78;
-    int ph = 240 + (rows > 0 ? rows * (row_h + 8) : row_h) + 36;
+    int row_h = 72;
+    int ph = 216 + (rows > 0 ? rows * row_h : row_h) + 28;
     if (ph > dock_y - 60) ph = dock_y - 60;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_coll_box = {px, py, pw, ph};
-    r_coll_close = {px + pw - 96, py + 16, 76, 68};
+    r_coll_close = {px + pw - 92, py + 14, 68, 60};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
     DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
-    DrawRect(px + 2, py + 2, pw - 4, ph - 4, BLACK);
 
-    SetFont(f_title, BLACK);
-    DrawTextRect(px + 40, py + 24, pw - 140, 56, "COLLECTIONS", ALIGN_LEFT | VALIGN_MIDDLE);
+    SetFont(f_med, BLACK);
+    DrawTextRect(px + 38, py + 20, pw - 140, 48, "COLLECTIONS", ALIGN_LEFT | VALIGN_MIDDLE);
     DrawTextRect(r_coll_close.x, r_coll_close.y, r_coll_close.w, r_coll_close.h, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    int iy = py + 102;
-    int btn_w = 160;
-    r_coll_input_box = {px + 40, iy, pw - 80 - btn_w - 20, 76};
-    r_coll_add_btn = {px + pw - 40 - btn_w, iy, btn_w, 76};
+    int iy = py + 92;
+    int ih = 68;
+    int btn_w = 148;
+    r_coll_input_box = {px + 38, iy, pw - 76 - btn_w - 16, ih};
+    r_coll_add_btn = {px + pw - 38 - btn_w, iy, btn_w, ih};
 
     FillArea(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, WHITE);
-    DrawRect(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, BLACK);
-    DrawRect(r_coll_input_box.x + 1, r_coll_input_box.y + 1, r_coll_input_box.w - 2, r_coll_input_box.h - 2, BLACK);
-    SetFont(f_med, g_coll_input[0] ? BLACK : MGRAY);
-    DrawTextRect(r_coll_input_box.x + 22, r_coll_input_box.y, r_coll_input_box.w - 44, r_coll_input_box.h,
+    DrawRect(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, LGRAY);
+    SetFont(f_small, g_coll_input[0] ? BLACK : MGRAY);
+    DrawTextRect(r_coll_input_box.x + 20, r_coll_input_box.y + 4, r_coll_input_box.w - 40, r_coll_input_box.h - 4,
                  g_coll_input[0] ? g_coll_input : "Type new collection name...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
     FillArea(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h, BLACK);
-    SetFont(f_med, WHITE);
-    DrawTextRect(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h,
+    SetFont(f_small, WHITE);
+    DrawTextRect(r_coll_add_btn.x, r_coll_add_btn.y + 4, r_coll_add_btn.w, r_coll_add_btn.h - 4,
                  "Add", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    int ry = iy + 102;
-    DrawLine(px + 40, ry - 12, px + pw - 40, ry - 12, LGRAY);
+    int ry = iy + ih + 26;
+    DrawLine(px + 38, ry - 1, px + pw - 38, ry - 1, LGRAY);
     for (int i = 0; i < 8; ++i) { r_coll_rows[i] = {0, 0, 0, 0}; r_coll_del[i] = {0, 0, 0, 0}; }
     if (rows == 0) {
-        SetFont(f_med, MGRAY);
-        DrawTextRect(px + 40, ry, pw - 80, row_h, "No existing collections", ALIGN_CENTER | VALIGN_MIDDLE);
+        SetFont(f_small, MGRAY);
+        DrawTextRect(px + 38, ry, pw - 76, row_h, "No existing collections", ALIGN_CENTER | VALIGN_MIDDLE);
     } else {
         const BookItem *cur_bk = (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()))
             ? &all_books[selected_book_idx] : nullptr;
@@ -2611,17 +2610,17 @@ static void draw_collection_popup(int W, int dock_y) {
                     if (upper_str(cn) == cup) { in_coll = true; break; }
                 }
             }
-            r_coll_rows[i] = {px + 40, ry + i * (row_h + 8), pw - 80, row_h};
-            if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y, r_coll_rows[i].w, r_coll_rows[i].h, 0xF2F2F2);
+            r_coll_rows[i] = {px + 38, ry + i * row_h, pw - 76, row_h};
+            if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y + 1, r_coll_rows[i].w, row_h - 2, 0xF5F5F5);
             DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, 0xEAEAEA);
             std::string row_txt = (in_coll ? "[v]  " : "[ ]  ") + g_collections[i].label;
-            SetFont(f_med, BLACK);
-            DrawTextRect(r_coll_rows[i].x + 20, r_coll_rows[i].y, r_coll_rows[i].w - 110, row_h,
+            SetFont(f_small, BLACK);
+            DrawTextRect(r_coll_rows[i].x + 16, r_coll_rows[i].y + 4, r_coll_rows[i].w - 100, row_h - 4,
                          row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             char cb[24];
             std::snprintf(cb, sizeof(cb), "%d", g_collections[i].count);
-            SetFont(f_small, MGRAY);
-            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 84, r_coll_rows[i].y, 64, row_h,
+            SetFont(f_tiny, MGRAY);
+            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 80, r_coll_rows[i].y + 4, 64, row_h - 4,
                          cb, ALIGN_RIGHT | VALIGN_MIDDLE);
         }
     }
@@ -2761,7 +2760,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     char dpct_buf[16];
     std::snprintf(dpct_buf, sizeof(dpct_buf), "%d%%", b_pct);
     SetFont((b_pct >= 100) ? f_small : f_med, BLACK);
-    DrawTextRect(donut_cx - r_in, donut_cy - 21, r_in * 2, 36, dpct_buf, ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(donut_cx - r_in, donut_cy - r_in, r_in * 2, r_in * 2, dpct_buf, ALIGN_CENTER | VALIGN_MIDDLE);
 
     SetFont(f_label, MGRAY);
     int sub_w = r_out * 2 + 12;
@@ -3178,13 +3177,15 @@ static void draw_ui() {
                 std::snprintf(cntb, sizeof(cntb), "%d book%s", ce.count, ce.count == 1 ? "" : "s");
                 SetFont(f_tiny, MGRAY);
                 int cw = StringWidth(cntb);
-                DrawString(px + pw - 42 - del_w - (del_w ? 16 : 0) - cw, ry + (rh - 22) / 2, cntb);
+                DrawTextRect(px + pw - 42 - del_w - (del_w ? 12 : 0) - cw, ry, cw, rh,
+                             cntb, ALIGN_RIGHT | VALIGN_MIDDLE);
                 if (g_picker_tab == 5) {
-                    r_picker_del[i] = {px + pw - 38 - del_w, ry + (rh - 46) / 2, del_w, 46};
+                    int btn_h = 44;
+                    r_picker_del[i] = {px + pw - 38 - del_w, ry + (rh - btn_h) / 2, del_w, btn_h};
                     DrawRect(r_picker_del[i].x, r_picker_del[i].y, r_picker_del[i].w, r_picker_del[i].h, LGRAY);
-                    SetFont(f_tiny, BLACK);
+                    SetFont(f_small, MGRAY);
                     DrawTextRect(r_picker_del[i].x, r_picker_del[i].y, r_picker_del[i].w, r_picker_del[i].h,
-                                 "Del", ALIGN_CENTER | VALIGN_MIDDLE);
+                                 "x", ALIGN_CENTER | VALIGN_MIDDLE);
                 }
                 if (i < per_page - 1) DrawLine(px + 38, ry + rh, px + pw - 38, ry + rh, 0xEAEAEA);
             } else {
