@@ -251,7 +251,7 @@ static int ptr_last_x = 0;
 static int ptr_last_y = 0;
 
 static Rect r_cal_prev, r_cal_next;
-static Rect r_detail_back;
+static Rect r_detail_back, r_detail_stats_btn;
 static Rect r_cal_days[31];
 static Rect r_year_rows[12];
 static Rect r_popup_box, r_popup_close, r_popup_prev, r_popup_next;
@@ -1671,19 +1671,22 @@ static void draw_books_popup(int W, int dock_y, const char *title,
 
     if (g_popup_max_scroll > 0) {
         int fy = py + ph - footer_h;
-        r_popup_prev = {px + pw / 2 - 140, fy, 80, footer_h - 10};
-        r_popup_next = {px + pw / 2 + 60, fy, 80, footer_h - 10};
-        SetFont(f_small, g_popup_scroll > 0 ? BLACK : LGRAY);
-        DrawTextRect(r_popup_prev.x, r_popup_prev.y, r_popup_prev.w, r_popup_prev.h,
-                     "<", ALIGN_CENTER | VALIGN_MIDDLE);
-        char ind[24];
-        std::snprintf(ind, sizeof(ind), "%d/%d", g_popup_scroll + 1, g_popup_max_scroll + 1);
-        SetFont(f_small, DGRAY);
-        DrawTextRect(px + pw / 2 - 60, fy, 120, footer_h - 10,
+        DrawLine(px + 28, fy, px + pw - 28, fy, LGRAY);
+        r_popup_prev = {px + 28, fy + 6, 170, footer_h - 12};
+        r_popup_next = {px + pw - 198, fy + 6, 170, footer_h - 12};
+        int c_prev = (g_popup_scroll > 0) ? BLACK : MGRAY;
+        int c_next = (g_popup_scroll < g_popup_max_scroll) ? BLACK : MGRAY;
+        SetFont(f_small, c_prev);
+        DrawTextRect(r_popup_prev.x + 12, r_popup_prev.y, r_popup_prev.w - 12, r_popup_prev.h,
+                     "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
+        char ind[32];
+        std::snprintf(ind, sizeof(ind), "Page %d of %d", g_popup_scroll + 1, g_popup_max_scroll + 1);
+        SetFont(f_small, BLACK);
+        DrawTextRect(px + pw / 2 - 120, fy + 6, 240, footer_h - 12,
                      ind, ALIGN_CENTER | VALIGN_MIDDLE);
-        SetFont(f_small, g_popup_scroll < g_popup_max_scroll ? BLACK : LGRAY);
-        DrawTextRect(r_popup_next.x, r_popup_next.y, r_popup_next.w, r_popup_next.h,
-                     ">", ALIGN_CENTER | VALIGN_MIDDLE);
+        SetFont(f_small, c_next);
+        DrawTextRect(r_popup_next.x, r_popup_next.y, r_popup_next.w - 12, r_popup_next.h,
+                     "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
     }
 }
 
@@ -2651,8 +2654,28 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     DrawRect(sx, sy, sw, sh, LGRAY);
 
     SetFont(f_label, DGRAY);
-    DrawString(sx + 32, sy + 28, "BOOK STATS");
-    DrawLine(sx + 32, sy + 68, sx + sw - 32, sy + 68, LGRAY);
+    DrawTextRect(sx + 32, sy + 14, sw - 200, 48, "BOOK STATS", ALIGN_LEFT | VALIGN_MIDDLE);
+
+    // Outlined capsule pill button: STATS >
+    int sb_w = 132, sb_h = 44;
+    int sb_x = sx + sw - 32 - sb_w;
+    int sb_y = sy + 16;
+    int sb_r = sb_h / 2;
+    r_detail_stats_btn = {sb_x - 8, sb_y - 8, sb_w + 16, sb_h + 16};
+    FillArea(sb_x + sb_r, sb_y, sb_w - sb_r * 2, sb_h, WHITE);
+    DrawCircle(sb_x + sb_r, sb_y + sb_r, sb_r, BLACK);
+    DrawCircle(sb_x + sb_w - sb_r, sb_y + sb_r, sb_r, BLACK);
+    FillArea(sb_x + sb_r, sb_y + 2, sb_w - sb_r * 2, sb_h - 4, WHITE);
+    DrawCircle(sb_x + sb_r, sb_y + sb_r, sb_r - 2, WHITE);
+    DrawCircle(sb_x + sb_w - sb_r, sb_y + sb_r, sb_r - 2, WHITE);
+    DrawLine(sb_x + sb_r, sb_y, sb_x + sb_w - sb_r, sb_y, BLACK);
+    DrawLine(sb_x + sb_r, sb_y + sb_h, sb_x + sb_w - sb_r, sb_y + sb_h, BLACK);
+    DrawLine(sb_x + sb_r, sb_y + 1, sb_x + sb_w - sb_r, sb_y + 1, BLACK);
+    DrawLine(sb_x + sb_r, sb_y + sb_h - 1, sb_x + sb_w - sb_r, sb_y + sb_h - 1, BLACK);
+    SetFont(f_tiny, BLACK);
+    DrawTextRect(sb_x, sb_y, sb_w, sb_h, "STATS >", ALIGN_CENTER | VALIGN_MIDDLE);
+
+    DrawLine(sx + 32, sy + 72, sx + sw - 32, sy + 72, LGRAY);
 
     int b_cpage = 0, b_npage = 0, b_pct = 0;
     long long b_secs = 0;
@@ -2964,18 +2987,16 @@ static void draw_ui() {
         int py = UH - 88;
         r_gal_prev = {40, py - 8, 180, 68};
         r_gal_next = {W - 220, py - 8, 180, 68};
-        int c_prev = (gallery_page > 0) ? BLACK : LGRAY;
-        int c_next = (gallery_page + 1 < total_pages) ? BLACK : LGRAY;
+        int c_prev = (gallery_page > 0) ? BLACK : MGRAY;
+        int c_next = (gallery_page + 1 < total_pages) ? BLACK : MGRAY;
         DrawLine(56, py - 14, W - 56, py - 14, LGRAY);
-        draw_chevron_left(76, py + 26, 12, c_prev);
-        SetFont(f_med, c_prev);
-        DrawTextRect(100, py, 120, 52, "Prev", ALIGN_LEFT | VALIGN_MIDDLE);
-        SetFont(f_med, c_next);
-        DrawTextRect(W - 220, py, 120, 52, "Next", ALIGN_RIGHT | VALIGN_MIDDLE);
-        draw_chevron_right(W - 76, py + 26, 12, c_next);
+        SetFont(f_small, c_prev);
+        DrawTextRect(56, py, 160, 52, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
+        SetFont(f_small, c_next);
+        DrawTextRect(W - 216, py, 160, 52, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
         char pbuf[48];
-        std::snprintf(pbuf, sizeof(pbuf), "%d / %d", gallery_page + 1, total_pages);
-        SetFont(f_small, DGRAY);
+        std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", gallery_page + 1, total_pages);
+        SetFont(f_small, BLACK);
         DrawTextRect(230, py, W - 460, 52, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
         FullUpdate();
         return;
@@ -3036,24 +3057,22 @@ static void draw_ui() {
         }
     }
 
-    // Minimal pagination bar + subtle page dots right above persistent bottom dock
+    // Minimal pagination bar matching the unified design: < Prev | Page X of Y | Next >
     int py = dock_y - 68;
     r_gal_prev = {mx, py - 6, 170, 56};
     r_gal_next = {W - mx - 170, py - 6, 170, 56};
-    int c_prev = (gallery_page > 0) ? BLACK : LGRAY;
-    int c_next = (gallery_page + 1 < total_pages) ? BLACK : LGRAY;
+    int c_prev = (gallery_page > 0) ? BLACK : MGRAY;
+    int c_next = (gallery_page + 1 < total_pages) ? BLACK : MGRAY;
     DrawLine(mx, py - 12, W - mx, py - 12, LGRAY);
-    draw_chevron_left(mx + 14, py + 22, 10, c_prev);
     SetFont(f_small, c_prev);
-    DrawTextRect(mx + 34, py, 120, 44, "Prev", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawTextRect(mx, py, 160, 44, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
     SetFont(f_small, c_next);
-    DrawTextRect(W - mx - 154, py, 120, 44, "Next", ALIGN_RIGHT | VALIGN_MIDDLE);
-    draw_chevron_right(W - mx - 14, py + 22, 10, c_next);
+    DrawTextRect(W - mx - 160, py, 160, 44, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
 
     char pbuf[48];
-    std::snprintf(pbuf, sizeof(pbuf), "%d / %d", gallery_page + 1, total_pages);
-    SetFont(f_tiny, DGRAY);
-    DrawTextRect(W / 2 - 120, py, 240, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+    std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", gallery_page + 1, total_pages);
+    SetFont(f_small, BLACK);
+    DrawTextRect(W / 2 - 140, py, 280, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 
     if (g_sync_state > 0) {
         int pw = std::min(W - 180, 760);
@@ -3133,19 +3152,39 @@ static void draw_ui() {
         DrawTextRect(px + 38, py + 24, pw - 150, 52, "FILTER & BROWSE", ALIGN_LEFT | VALIGN_MIDDLE);
         DrawTextRect(px + pw - 86, py + 20, 56, 56, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
-        // 6 Tabs: Status | Genre | Series | Author | Fav | Coll
-        int tab_y = py + 94;
-        int tab_w = (pw - 76) / 6;
-        const char *tab_names[6] = {"Status", "Genre", "Series", "Author", "Fav", "Coll"};
-        DrawLine(px + 38, tab_y + 62, px + pw - 38, tab_y + 62, LGRAY);
-        for (int i = 0; i < 6; ++i) {
-            int tx = px + 38 + i * tab_w;
-            r_picker_tabs[i] = {tx, tab_y, tab_w, 64};
-            bool active = (g_picker_tab == i);
-            SetFont(active ? f_small : f_tiny, active ? BLACK : MGRAY);
-            DrawTextRect(tx, tab_y, tab_w, 56, tab_names[i], ALIGN_CENTER | VALIGN_MIDDLE);
-            if (active) FillArea(tx + 12, tab_y + 58, tab_w - 24, 6, BLACK);
+        // 2-row Pill Selector:
+        // Row 1: All & Status (0) | Favorites (4) | Collections (5)
+        // Row 2: Genre (1)        | Series (2)    | Author (3)
+        static const int tab_ids[6] = {0, 4, 5, 1, 2, 3};
+        static const char *tab_names[6] = {"All & Status", "Favorites", "Collections", "Genre", "Series", "Author"};
+        int pill_y0 = py + 104;
+        int pill_gap_x = 18;
+        int pill_gap_y = 16;
+        int pill_h = 56;
+        int pill_w = (pw - 76 - pill_gap_x * 2) / 3;
+        DrawLine(px + 38, py + 84, px + pw - 38, py + 84, LGRAY);
+        for (int s = 0; s < 6; ++s) {
+            int row = s / 3;
+            int col = s % 3;
+            int tx = px + 38 + col * (pill_w + pill_gap_x);
+            int ty = pill_y0 + row * (pill_h + pill_gap_y);
+            int tid = tab_ids[s];
+            r_picker_tabs[tid] = {tx, ty, pill_w, pill_h};
+            bool active = (g_picker_tab == tid);
+            int rad = pill_h / 2;
+            if (active) {
+                FillArea(tx + rad, ty, pill_w - rad * 2, pill_h, BLACK);
+                DrawCircle(tx + rad, ty + rad, rad, BLACK);
+                DrawCircle(tx + pill_w - rad, ty + rad, rad, BLACK);
+            } else {
+                FillArea(tx, ty, pill_w, pill_h, WHITE);
+                DrawRect(tx, ty, pill_w, pill_h, LGRAY);
+            }
+            SetFont(f_small, active ? WHITE : BLACK);
+            DrawTextRect(tx, ty, pill_w, pill_h, tab_names[s], ALIGN_CENTER | VALIGN_MIDDLE);
         }
+        int tab_y = pill_y0 + pill_h * 2 + pill_gap_y + 18;
+        DrawLine(px + 38, tab_y, px + pw - 38, tab_y, LGRAY);
 
         const auto &list = (g_picker_tab == 1) ? g_cat_genre
                          : ((g_picker_tab == 2) ? g_cat_series
@@ -3157,7 +3196,7 @@ static void draw_ui() {
         if (g_picker_page >= tp) g_picker_page = tp - 1;
         int st_idx = g_picker_page * per_page;
 
-        int ry0 = tab_y + 78;
+        int ry0 = tab_y + 16;
         int ftr_h = 84;
         int rh = (ph - (ry0 - py) - ftr_h) / per_page;
         for (int i = 0; i < per_page; ++i) {
@@ -3198,16 +3237,16 @@ static void draw_ui() {
         DrawLine(px + 30, ftr_y, px + pw - 30, ftr_y, LGRAY);
         r_picker_prev = {px + 30, ftr_y + 10, 170, ftr_h - 20};
         r_picker_next = {px + pw - 200, ftr_y + 10, 170, ftr_h - 20};
-        int cp = (g_picker_page > 0) ? BLACK : LGRAY;
-        int cn = (g_picker_page + 1 < tp) ? BLACK : LGRAY;
+        int cp = (g_picker_page > 0) ? BLACK : MGRAY;
+        int cn = (g_picker_page + 1 < tp) ? BLACK : MGRAY;
         SetFont(f_small, cp);
         DrawTextRect(px + 42, ftr_y + 10, 150, ftr_h - 20, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
         SetFont(f_small, cn);
         DrawTextRect(px + pw - 192, ftr_y + 10, 150, ftr_h - 20, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
         char pb[32];
-        std::snprintf(pb, sizeof(pb), "%d / %d", g_picker_page + 1, tp);
-        SetFont(f_tiny, DGRAY);
-        DrawTextRect(px + pw / 2 - 80, ftr_y + 10, 160, ftr_h - 20, pb, ALIGN_CENTER | VALIGN_MIDDLE);
+        std::snprintf(pb, sizeof(pb), "Page %d of %d", g_picker_page + 1, tp);
+        SetFont(f_small, BLACK);
+        DrawTextRect(px + pw / 2 - 120, ftr_y + 10, 240, ftr_h - 20, pb, ALIGN_CENTER | VALIGN_MIDDLE);
     }
 
     if (edit_dock_slot >= 0) {
@@ -3530,9 +3569,23 @@ static int main_handler(int type, int par1, int par2) {
             int sdy = end_y - ptr_down_y;
             if (std::abs(sdx) >= 80 && std::abs(sdx) * 10 > std::abs(sdy) * 12) {
                 ptr_down_ms = 0;
-                if (sdx < 0) g_page = (g_page + 1) % 5;
-                else g_page = (g_page + 4) % 5;
-                draw_ui();
+                if (g_page == 0) {
+                    int total_pages = std::max(1, static_cast<int>((cat_book_indices.size() + 11) / 12));
+                    if (sdx < 0 && gallery_page + 1 < total_pages) {
+                        ++gallery_page;
+                        draw_ui();
+                    } else if (sdx > 0 && gallery_page > 0) {
+                        --gallery_page;
+                        draw_ui();
+                    }
+                } else {
+                    if (sdx < 0) {
+                        g_page = (g_page < 4) ? g_page + 1 : 1;
+                    } else {
+                        g_page = (g_page > 1) ? g_page - 1 : 0;
+                    }
+                    draw_ui();
+                }
                 break;
             }
         }
@@ -3617,6 +3670,13 @@ static int main_handler(int type, int par1, int par2) {
             }
             if (r_detail_back.contains(par1, par2)) {
                 show_detail_view = false;
+                draw_ui();
+                ptr_down_ms = 0;
+                break;
+            }
+            if (r_detail_stats_btn.contains(par1, par2)) {
+                show_detail_view = false;
+                g_page = 1;
                 draw_ui();
                 ptr_down_ms = 0;
                 break;
