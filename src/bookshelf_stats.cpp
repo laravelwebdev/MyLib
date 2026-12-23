@@ -508,7 +508,7 @@ static std::string format_duration(long long secs) {
     long long hrs = mins / 60;
     mins %= 60;
     char buf[32];
-    if (hrs > 0) std::snprintf(buf, sizeof(buf), "%lldh %lldm", hrs, mins);
+    if (hrs > 0) std::snprintf(buf, sizeof(buf), "%lldh%lldm", hrs, mins);
     else std::snprintf(buf, sizeof(buf), "%lldm", mins > 0 ? mins : 1);
     return buf;
 }
@@ -2371,20 +2371,11 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
 
     std::string kpi_vals[3] = {format_duration(b_secs), time_left_str, ppm_buf};
     const char *kpi_lbls[3] = {"Time read", "Time left", "Pages / min"};
+    SetFont(f_title, BLACK);
     for (int i = 0; i < 3; ++i) {
         int kx = sx + 32 + i * col_w;
-        int max_kw = col_w - 16;
         SetFont(f_title, BLACK);
-        int ky_off = 0;
-        if (StringWidth(kpi_vals[i].c_str()) > max_kw) {
-            SetFont(f_med, BLACK);
-            ky_off = 6;
-        }
-        if (StringWidth(kpi_vals[i].c_str()) > max_kw) {
-            SetFont(f_small, BLACK);
-            ky_off = 10;
-        }
-        DrawString(kx, kpi_y + ky_off, kpi_vals[i].c_str());
+        DrawString(kx, kpi_y, kpi_vals[i].c_str());
         SetFont(f_label, MGRAY);
         DrawString(kx, kpi_y + 60, kpi_lbls[i]);
     }

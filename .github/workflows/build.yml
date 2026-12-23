@@ -1,0 +1,54 @@
+name: Build MyLib
+
+on:
+  workflow_dispatch:
+    inputs:
+      pb_sdk_url:
+        description: "Optional URL to PocketBook SDK tarball (.tar.gz/.tar.xz) containing lib/libinkview.so & include/"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARMv7 cross-compiler & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-arm-linux-gnueabi \
+            g++-arm-linux-gnueabi \
+            libsqlite3-dev \
+            curl \
+            xz-utils
+
+      - name: Setup PocketBook SDK (if provided)
+        run: |
+          mkdir -p /tmp/pb-sdk/lib /tmp/pb-sdk/include
+          if [ -n "${{ github.event.inputs.pb_sdk_url }}" ]; then
+            curl -L "${{ github.event.inputs.pb_sdk_url }}" -o /tmp/pb-sdk.tar
+            tar -xf /tmp/pb-sdk.tar -C /tmp/pb-sdk --strip-components=1 || tar -xf /tmp/pb-sdk.tar -C /tmp/pb-sdk
+          fi
+
+      - name: Build MyLib.app
+        run: |
+          arm-linux-gnueabi-gcc -O2 -Wall -c src/db_fixer_online.c \
+            -Isrc -I/usr/include -o db_fixer_online.o
+          arm-linux-gnueabi-gcc -O2 -Wall -c src/mylib_tracker.c \
+            -Isrc -I/usr/include -o mylib_tracker.o
+          arm-linux-gnueabi-g++ -O2 -Wall -std=c++17 src/bookshelf_stats.cpp \
+            db_fixer_online.o mylib_tracker.o -o MyLib.app \
+            -Isrc -I/tmp/pb-sdk/include \
+            -L/tmp/pb-sdk/lib -linkview -lsqlite3 -ldl \
+            -Wl,--allow-shlib-undefined -Wl,-rpath,/ebrmain/lib
+          rm -f db_fixer_online.o mylib_tracker.o
+
+      - name: Upload MyLib.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyLib.app
+          path: MyLib.app
