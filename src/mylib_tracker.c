@@ -169,6 +169,8 @@ static void fill_state(sqlite3_stmt *st, pb_state *out)
     out->bookid = sqlite3_column_int64(st, 0);
     out->opentime = sqlite3_column_int64(st, 1);
     out->position_ts = sqlite3_column_int64(st, 2);
+    if (out->position_ts < out->opentime)
+        out->position_ts = out->opentime;
     out->cpage = sqlite3_column_int(st, 3);
     out->npage = sqlite3_column_int(st, 4);
     out->completed = sqlite3_column_int(st, 5);
@@ -233,6 +235,23 @@ static void upsert_book(tracker *t, const pb_state *s)
     sqlite3_finalize(st);
 }
 
+static int prev_pages_end(tracker *t, int64_t bookid, int64_t before)
+{
+    sqlite3_stmt *st = NULL;
+    int val = -1;
+    const char *sql =
+        "SELECT pages_end FROM sessions WHERE book_id=?1 AND start_time<?2"
+        " AND pages_end IS NOT NULL ORDER BY start_time DESC LIMIT 1";
+    if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
+        return -1;
+    sqlite3_bind_int64(st, 1, bookid);
+    sqlite3_bind_int64(st, 2, before);
+    if (sqlite3_step(st) == SQLITE_ROW)
+        val = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    return val;
+}
+
 static void insert_session(tracker *t, int64_t bookid, int64_t start_time,
                            int64_t end_time, int cpage, int set_pages_start)
 {
@@ -246,8 +265,11 @@ static void insert_session(tracker *t, int64_t bookid, int64_t start_time,
     sqlite3_bind_int64(st, 1, bookid);
     sqlite3_bind_int64(st, 2, start_time);
     sqlite3_bind_int64(st, 3, end_time);
-    if (set_pages_start)
-        sqlite3_bind_int(st, 4, cpage);
+    int ps = prev_pages_end(t, bookid, start_time);
+    if (ps < 0 && set_pages_start)
+        ps = cpage;
+    if (ps >= 0)
+        sqlite3_bind_int(st, 4, ps);
     else
         sqlite3_bind_null(st, 4);
     sqlite3_bind_int(st, 5, cpage);
@@ -283,8 +305,8 @@ static int64_t next_day_floor(int64_t ts)
 static void write_row(tracker *t, int64_t start_time, int64_t end_time, int64_t active)
 {
     const char *sql =
-        "UPDATE sessions SET end_time = MAX(end_time, ?3),"
-        " active_seconds = MAX(active_seconds, ?4),"
+        "UPDATE sessions SET end_time = ?3,"
+        " active_seconds = ?4,"
         " pages_end = ?5"
         " WHERE book_id = ?1 AND start_time = ?2";
     sqlite3_stmt *st = NULL;
@@ -355,9 +377,39 @@ static void write_current(tracker *t, int64_t present, int64_t end_time)
 
 static void refresh_current(tracker *t)
 {
-    pb_state s;
-    if (tracker_read_state(t->explorer_path, &s) == 0 && s.bookid == t->cur_book)
-        upsert_book(t, &s);
+    sqlite3 *db = open_explorer(t->explorer_path);
+    if (!db)
+        return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+                           "SELECT position_ts,IFNULL(cpage,0)"
+                           " FROM books_settings WHERE bookid=?1 AND opentime=?2"
+                           " ORDER BY profileid LIMIT 1",
+                           -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(st, 1, t->cur_book);
+        sqlite3_bind_int64(st, 2, t->cur_open);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const int64_t position_ts = sqlite3_column_int64(st, 0);
+            const int cpage = sqlite3_column_int(st, 1);
+            t->cur_row_moved += cpage > t->cur_pages_last
+                ? cpage - t->cur_pages_last
+                : t->cur_pages_last - cpage;
+            t->cur_pages_last = cpage;
+            sqlite3_stmt *update = NULL;
+            if (sqlite3_prepare_v2(t->stats,
+                                   "UPDATE books SET cpage=?1,last_seen=?2"
+                                   " WHERE book_id=?3",
+                                   -1, &update, NULL) == SQLITE_OK) {
+                sqlite3_bind_int(update, 1, cpage);
+                sqlite3_bind_int64(update, 2, position_ts);
+                sqlite3_bind_int64(update, 3, t->cur_book);
+                sqlite3_step(update);
+            }
+            sqlite3_finalize(update);
+        }
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
 }
 
 static void tracker_flush(tracker *t, int64_t present, int64_t end_time)
