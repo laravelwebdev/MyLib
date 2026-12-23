@@ -2338,9 +2338,10 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
 
     std::string kpi_vals[3] = {format_duration(b_secs), time_left_str, ppm_buf};
     const char *kpi_lbls[3] = {"Time read", "Time left", "Pages / h"};
+    const int kpi_x_off[3] = {0, -20, 20};
     SetFont(f_title, BLACK);
     for (int i = 0; i < 3; ++i) {
-        int kx = sx + 32 + i * col_w;
+        int kx = sx + 32 + i * col_w + kpi_x_off[i];
         SetFont(f_title, BLACK);
         DrawString(kx, kpi_y, kpi_vals[i].c_str());
         SetFont(f_label, MGRAY);
