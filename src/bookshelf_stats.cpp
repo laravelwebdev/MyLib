@@ -2052,10 +2052,10 @@ static void draw_overview_page(int W, int dock_y) {
     int col_w = cw / 3;
     char min_sess_buf[24], ppm_buf[24];
     std::snprintf(min_sess_buf, sizeof(min_sess_buf), "%d", static_cast<int>(g_stats.avg_session_min + 0.5));
-    std::snprintf(ppm_buf, sizeof(ppm_buf), "%.1f", g_stats.pages_per_min);
+    std::snprintf(ppm_buf, sizeof(ppm_buf), "%.0f", g_stats.pages_per_min * 60.0);
 
     std::string kpi_vals[3] = {format_duration(g_stats.today_seconds), min_sess_buf, ppm_buf};
-    const char *kpi_lbls[3] = {"Read today", "Min / session", "Pages / min"};
+    const char *kpi_lbls[3] = {"Read today", "Min / session", "Pages / h"};
     for (int i = 0; i < 3; ++i) {
         int kx = mx + i * col_w;
         if (i > 0) DrawLine(kx - 16, ky + 10, kx - 16, ky + 114, 0xE2E2E2);
@@ -2334,10 +2334,10 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
         time_left_str = "~" + format_duration(est_secs);
     }
     char ppm_buf[24];
-    std::snprintf(ppm_buf, sizeof(ppm_buf), "%.1f", b_ppm);
+    std::snprintf(ppm_buf, sizeof(ppm_buf), "%.0f", b_ppm * 60.0);
 
     std::string kpi_vals[3] = {format_duration(b_secs), time_left_str, ppm_buf};
-    const char *kpi_lbls[3] = {"Time read", "Time left", "Pages / min"};
+    const char *kpi_lbls[3] = {"Time read", "Time left", "Pages / h"};
     SetFont(f_title, BLACK);
     for (int i = 0; i < 3; ++i) {
         int kx = sx + 32 + i * col_w;
