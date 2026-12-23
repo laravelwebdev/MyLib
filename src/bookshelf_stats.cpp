@@ -2876,7 +2876,10 @@ static void draw_ui() {
     eink_flush(false);
 }
 
+static bool g_app_visible = true;
+
 static void db_watch_timer() {
+    if (!g_app_visible) return;
     if (edit_dock_slot < 0 && g_sync_state == 0 && !show_cat_picker && check_db_changed()) {
         load_data();
         load_betterstats_year(g_stats_year);
@@ -2885,7 +2888,9 @@ static void db_watch_timer() {
         use_soft_update = true;
         draw_ui();
     }
-    SetHardTimer("db_watch", db_watch_timer, 3000);
+    if (g_app_visible) {
+        SetHardTimer("db_watch", db_watch_timer, 5000);
+    }
 }
 
 static void open_book_idx(int idx) {
@@ -3474,9 +3479,12 @@ static int main_handler(int type, int par1, int par2) {
         }
         break;
     case EVT_HIDE:
+        g_app_visible = false;
+        ClearTimer(db_watch_timer);
         CloseApp();
         break;
     case EVT_EXIT:
+        g_app_visible = false;
         ClearTimer(db_watch_timer);
         free_all_covers();
         if (f_hdr) CloseFont(f_hdr);
