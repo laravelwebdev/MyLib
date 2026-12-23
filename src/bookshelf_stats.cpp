@@ -110,8 +110,8 @@ static constexpr int KEY_HOME = 0x1e;
 static constexpr int ALIGN_LEFT = 1;
 static constexpr int ALIGN_CENTER = 2;
 static constexpr int ALIGN_RIGHT = 4;
-static constexpr int VALIGN_MIDDLE = 8;
-static constexpr int DOTS = 32;
+static constexpr int VALIGN_MIDDLE = 0x20;
+static constexpr int DOTS = 0x100;
 static constexpr int IMAGE_BW = 0;
 
 static constexpr int BLACK = 0x000000;
@@ -2585,12 +2585,12 @@ static void draw_collection_popup(int W, int dock_y) {
     FillArea(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, WHITE);
     DrawRect(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, LGRAY);
     SetFont(f_small, g_coll_input[0] ? BLACK : MGRAY);
-    DrawTextRect(r_coll_input_box.x + 20, r_coll_input_box.y + 4, r_coll_input_box.w - 40, r_coll_input_box.h - 4,
+    DrawTextRect(r_coll_input_box.x + 20, r_coll_input_box.y, r_coll_input_box.w - 40, r_coll_input_box.h,
                  g_coll_input[0] ? g_coll_input : "Type new collection name...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
     FillArea(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h, BLACK);
     SetFont(f_small, WHITE);
-    DrawTextRect(r_coll_add_btn.x, r_coll_add_btn.y + 4, r_coll_add_btn.w, r_coll_add_btn.h - 4,
+    DrawTextRect(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h,
                  "Add", ALIGN_CENTER | VALIGN_MIDDLE);
 
     int ry = iy + ih + 26;
@@ -2615,12 +2615,12 @@ static void draw_collection_popup(int W, int dock_y) {
             DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, 0xEAEAEA);
             std::string row_txt = (in_coll ? "[v]  " : "[ ]  ") + g_collections[i].label;
             SetFont(f_small, BLACK);
-            DrawTextRect(r_coll_rows[i].x + 16, r_coll_rows[i].y + 4, r_coll_rows[i].w - 100, row_h - 4,
+            DrawTextRect(r_coll_rows[i].x + 16, r_coll_rows[i].y, r_coll_rows[i].w - 100, row_h,
                          row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             char cb[24];
             std::snprintf(cb, sizeof(cb), "%d", g_collections[i].count);
             SetFont(f_tiny, MGRAY);
-            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 80, r_coll_rows[i].y + 4, 64, row_h - 4,
+            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 80, r_coll_rows[i].y, 64, row_h,
                          cb, ALIGN_RIGHT | VALIGN_MIDDLE);
         }
     }
