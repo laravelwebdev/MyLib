@@ -61,19 +61,33 @@ void SoftUpdate(void);
 void SetHardTimer(const char *name, void (*proc)(void), int ms);
 void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
+typedef void (*iv_keyboardhandler)(char *text);
+void OpenKeyboard(const char *title, char *buffer, int maxlen, int flags, iv_keyboardhandler hproc);
 
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 int sqlite3_open_v2(const char *filename, sqlite3 **ppDb, int flags, const char *zVfs);
 int sqlite3_close(sqlite3 *db);
+int sqlite3_busy_timeout(sqlite3 *db, int ms);
 int sqlite3_prepare_v2(sqlite3 *db, const char *zSql, int nByte, sqlite3_stmt **ppStmt, const char **pzTail);
 int sqlite3_step(sqlite3_stmt *pStmt);
 int sqlite3_finalize(sqlite3_stmt *pStmt);
+long long sqlite3_last_insert_rowid(sqlite3 *db);
+int sqlite3_bind_int(sqlite3_stmt *pStmt, int idx, int val);
+int sqlite3_bind_int64(sqlite3_stmt *pStmt, int idx, long long val);
+int sqlite3_bind_text(sqlite3_stmt *pStmt, int idx, const char *val, int n, void (*destructor)(void *));
+int sqlite3_column_type(sqlite3_stmt *pStmt, int iCol);
 const unsigned char *sqlite3_column_text(sqlite3_stmt *pStmt, int iCol);
 double sqlite3_column_double(sqlite3_stmt *pStmt, int iCol);
 int sqlite3_column_int(sqlite3_stmt *pStmt, int iCol);
 long long sqlite3_column_int64(sqlite3_stmt *pStmt, int iCol);
 }
+
+static constexpr int SQLITE_OPEN_READWRITE = 0x00000002;
+static constexpr int SQLITE_DONE = 101;
+static constexpr int SQLITE_NULL = 5;
+#define SQLITE_TRANSIENT ((void (*)(void *))-1)
+static constexpr int KBD_NORMAL = 0;
 
 static constexpr int EVT_INIT = 21;
 static constexpr int EVT_EXIT = 22;
