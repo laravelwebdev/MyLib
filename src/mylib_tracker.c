@@ -91,9 +91,9 @@ static int get_latest_book_state(long long *out_id, int *out_cpage, long long *o
         return 0;
     }
     const char *sql =
-        "SELECT book_id, IFNULL(cpage,0), IFNULL(time,0) "
-        "FROM books_settings WHERE time > 0 "
-        "ORDER BY time DESC LIMIT 1;";
+        "SELECT bookid, IFNULL(cpage,0), IFNULL(opentime,0) "
+        "FROM books_settings WHERE profileid = 1 AND opentime > 0 "
+        "ORDER BY opentime DESC LIMIT 1;";
     sqlite3_stmt *stmt = NULL;
     int found = 0;
     if (sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
