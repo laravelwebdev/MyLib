@@ -16,7 +16,7 @@
 #define STATS_DB    "/mnt/ext1/system/pbreadstats/betterstats.db"
 #define PID_FILE    "/tmp/mylib-tracker.pid"
 
-#define POLL_SEC    30
+#define POLL_SEC    10
 #define IDLE_LIMIT  180
 
 static volatile sig_atomic_t g_running = 1;
@@ -65,8 +65,8 @@ static int init_stats_db(sqlite3 **out_db) {
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
         "  book_id INTEGER NOT NULL,"
         "  date TEXT NOT NULL,"
-        "  started_at INTEGER NOT NULL,"
-        "  ended_at INTEGER NOT NULL,"
+        "  start_time INTEGER NOT NULL,"
+        "  end_time INTEGER NOT NULL,"
         "  active_seconds INTEGER NOT NULL DEFAULT 0,"
         "  pages_start INTEGER NOT NULL DEFAULT 0,"
         "  pages_end INTEGER NOT NULL DEFAULT 0,"
@@ -92,7 +92,7 @@ static int get_latest_book_state(long long *out_id, int *out_cpage, long long *o
     }
     const char *sql =
         "SELECT bookid, IFNULL(cpage,0), IFNULL(opentime,0) "
-        "FROM books_settings WHERE profileid = 1 AND opentime > 0 "
+        "FROM books_settings WHERE opentime > 0 "
         "ORDER BY opentime DESC LIMIT 1;";
     sqlite3_stmt *stmt = NULL;
     int found = 0;
@@ -119,7 +119,7 @@ static long long upsert_session(sqlite3 *sdb, long long sess_id,
 
     if (sess_id <= 0) {
         const char *ins =
-            "INSERT INTO sessions(book_id,date,started_at,ended_at,active_seconds,pages_start,pages_end,recovered) "
+            "INSERT INTO sessions(book_id,date,start_time,end_time,active_seconds,pages_start,pages_end,recovered) "
             "VALUES(?,?,?,?,?,?,?,0);";
         if (sqlite3_prepare_v2(sdb, ins, -1, &stmt, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(stmt, 1, book_id);
@@ -136,7 +136,7 @@ static long long upsert_session(sqlite3 *sdb, long long sess_id,
         }
     } else {
         const char *upd =
-            "UPDATE sessions SET ended_at=?, active_seconds=?, pages_end=? WHERE id=?;";
+            "UPDATE sessions SET end_time=?, active_seconds=?, pages_end=? WHERE id=?;";
         if (sqlite3_prepare_v2(sdb, upd, -1, &stmt, NULL) == SQLITE_OK) {
             sqlite3_bind_int64(stmt, 1, now_t);
             sqlite3_bind_int64(stmt, 2, active_sec);
@@ -187,7 +187,10 @@ int mylib_tracker_run(void) {
 
         if (changed) {
             if (cur_sess_id > 0 && bid == last_book_id && (now_t - last_activity) <= IDLE_LIMIT) {
-                cur_active_sec += POLL_SEC;
+                long long delta = (long long)(now_t - last_activity);
+                if (delta < POLL_SEC) delta = POLL_SEC;
+                if (delta > IDLE_LIMIT) delta = POLL_SEC;
+                cur_active_sec += delta;
                 cur_sess_id = upsert_session(sdb, cur_sess_id, bid, cur_p_start, cpage,
                                              cur_sess_start, now_t, cur_active_sec);
             } else {

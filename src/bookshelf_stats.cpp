@@ -801,7 +801,7 @@ static void load_data() {
                 if (mn > 0.0) g_stats.pages_per_min = pg / mn;
             }
             sqlite3_finalize(stmt);
-        } else if (g_stats.total_seconds > 60 && g_stats.timed_pages > 0) {
+        } else if (g_stats.total_seconds >= 30 && g_stats.timed_pages > 0) {
             g_stats.pages_per_min = static_cast<double>(g_stats.timed_pages) / (static_cast<double>(g_stats.total_seconds) / 60.0);
         }
 
