@@ -130,6 +130,8 @@ struct BookItem {
     int cpage = 0;
     int npage = 0;
     int completed = 0;
+    int favorite = 0;
+    std::vector<std::string> collections;
     long long opentime = 0;
     long long ts_added = 0;
     long long read_seconds = 0;
@@ -238,9 +240,11 @@ static Rect r_cal_prev, r_cal_next;
 static Rect r_detail_back;
 static Rect r_cal_days[31];
 static Rect r_year_rows[12];
-static Rect r_popup_box, r_popup_close;
+static Rect r_popup_box, r_popup_close, r_popup_prev, r_popup_next;
 static int g_cal_popup_day = 0;      // 1..31, 0=closed
 static int g_year_popup_month = 0;   // 1..12, 0=closed
+static int g_popup_scroll = 0;
+static int g_popup_max_scroll = 0;
 
 struct BsYearStats {
     int year = 2026;
@@ -431,6 +435,7 @@ static std::vector<CatEntry> g_cat_status;
 static std::vector<CatEntry> g_cat_genre;
 static std::vector<CatEntry> g_cat_series;
 static std::vector<CatEntry> g_cat_authors;
+static std::vector<CatEntry> g_collections;
 static std::string g_active_cat_key = "ALL BOOKS";
 static std::string g_active_cat_label = "ALL BOOKS";
 static bool show_cat_picker = false;
@@ -439,6 +444,15 @@ static int g_picker_page = 0;
 static Rect r_picker_tabs[4];
 static Rect r_picker_rows[10];
 static Rect r_picker_prev, r_picker_next, r_picker_close;
+
+// Book detail cover hold menu & Add to Collection popup
+static bool show_cover_menu = false;
+static bool show_coll_popup = false;
+static char g_coll_input[128] = "";
+static Rect r_menu_box, r_menu_fav, r_menu_coll;
+static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
+static Rect r_coll_rows[8];
+static Rect r_coll_del[8];
 
 // Online-only Redis Sync popup state (tap "557 books" badge on Home)
 static Rect r_books_badge;
@@ -620,7 +634,8 @@ static void load_data() {
             "SUM(CASE WHEN st.type = 2 THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN st.type = 1 AND f.storageid IS NOT NULL THEN 1 ELSE 0 END), "
             "MAX(IFNULL(f.storageid, 1)), "
-            "IFNULL(b.ts_added, 0) "
+            "IFNULL(b.ts_added, 0), "
+            "MAX(IFNULL(s.favorite, 0)) "
             "FROM books_impl b "
             "INNER JOIN files f ON f.book_id = b.id "
             "INNER JOIN storages st ON st.id = f.storageid "
@@ -666,6 +681,7 @@ static void load_data() {
                 item.is_local = sqlite3_column_int(stmt, 16);
                 item.storage_id = sqlite3_column_int(stmt, 17);
                 item.ts_added = sqlite3_column_int64(stmt, 18);
+                item.favorite = sqlite3_column_int(stmt, 19);
                 // If files.fast_hash is stored as ASCII hex bytes, SerializationUtils::ToHex(raw) doubles it
                 if (!item.fast_hash.empty()) {
                     std::string raw_bytes;
@@ -696,6 +712,37 @@ static void load_data() {
             }
             sqlite3_finalize(stmt);
 
+            // Load active collections (bookshelfs + bookshelfs_books)
+            g_collections.clear();
+            std::map<std::string, int> coll_counts;
+            const char *sql_colls =
+                "SELECT bs.name, bb.bookid FROM bookshelfs bs "
+                "LEFT JOIN bookshelfs_books bb ON bb.bookshelfid = bs.id AND IFNULL(bb.is_deleted, 0) = 0 "
+                "WHERE IFNULL(bs.is_deleted, 0) = 0 ORDER BY bs.name COLLATE NOCASE";
+            sqlite3_stmt *cstmt = nullptr;
+            if (sqlite3_prepare_v2(db, sql_colls, -1, &cstmt, nullptr) == 0 && cstmt) {
+                while (sqlite3_step(cstmt) == SQLITE_ROW) {
+                    const unsigned char *nm = sqlite3_column_text(cstmt, 0);
+                    if (!nm || !*nm) continue;
+                    std::string cname = reinterpret_cast<const char *>(nm);
+                    if (coll_counts.find(cname) == coll_counts.end()) coll_counts[cname] = 0;
+                    if (sqlite3_column_type(cstmt, 1) != SQLITE_NULL) {
+                        long long bid = sqlite3_column_int64(cstmt, 1);
+                        for (auto &bk : all_books) {
+                            if (bk.id == bid) {
+                                bk.collections.push_back(cname);
+                                coll_counts[cname]++;
+                                break;
+                            }
+                        }
+                    }
+                }
+                sqlite3_finalize(cstmt);
+            }
+            for (const auto &kv : coll_counts) {
+                g_collections.push_back({"COLLECTION: " + upper_str(kv.first), kv.first, kv.second});
+            }
+
             // Build structured category lists for 4-tab picker & header arrows
             g_cat_main.clear();
             g_cat_status.clear();
@@ -704,20 +751,25 @@ static void load_data() {
             g_cat_authors.clear();
             categories.clear();
 
-            int cnt_recent_read = 0, cnt_reading = 0, cnt_unread = 0, cnt_finished = 0;
+            int cnt_recent_read = 0, cnt_reading = 0, cnt_unread = 0, cnt_finished = 0, cnt_fav = 0;
             for (const auto &b : all_books) {
                 if (b.opentime > 0) cnt_recent_read++;
                 if (b.completed) cnt_finished++;
                 else if (b.cpage > 0) cnt_reading++;
                 else if (b.opentime == 0) cnt_unread++;
+                if (b.favorite) cnt_fav++;
             }
 
             g_cat_status.push_back({"ALL BOOKS", "All Books", static_cast<int>(all_books.size())});
+            g_cat_status.push_back({"FAVORITE", "Favorite", cnt_fav});
             g_cat_status.push_back({"RECENTLY READ", "Recently Read", cnt_recent_read});
             g_cat_status.push_back({"RECENTLY ADDED", "Recently Added", static_cast<int>(all_books.size())});
             g_cat_status.push_back({"READING", "Reading", cnt_reading});
             g_cat_status.push_back({"UNREAD", "Unread", cnt_unread});
             g_cat_status.push_back({"FINISHED", "Finished", cnt_finished});
+            for (const auto &ce : g_collections) {
+                g_cat_status.push_back(ce);
+            }
 
             for (const auto &e : g_cat_status) {
                 categories.push_back(e.key);
@@ -1232,12 +1284,22 @@ static void update_category_books() {
     const std::string &cat = g_active_cat_key;
     bool is_series = cat.rfind("SERIES: ", 0) == 0;
     bool is_author = cat.rfind("AUTHOR: ", 0) == 0;
-    std::string target = is_series ? cat.substr(8) : (is_author ? cat.substr(8) : cat);
+    bool is_coll = cat.rfind("COLLECTION: ", 0) == 0;
+    std::string target = is_series ? cat.substr(8) : (is_author ? cat.substr(8) : (is_coll ? cat.substr(12) : cat));
 
     for (int i = 0; i < static_cast<int>(all_books.size()); ++i) {
         const BookItem &b = all_books[i];
         if (cat == "ALL BOOKS" || cat == "RECENTLY ADDED") {
             cat_book_indices.push_back(i);
+        } else if (cat == "FAVORITE") {
+            if (b.favorite) cat_book_indices.push_back(i);
+        } else if (is_coll) {
+            for (const auto &cn : b.collections) {
+                if (upper_str(cn) == target) {
+                    cat_book_indices.push_back(i);
+                    break;
+                }
+            }
         } else if (cat == "RECENTLY READ") {
             if (b.opentime > 0) cat_book_indices.push_back(i);
         } else if (cat == "READING") {
@@ -1536,15 +1598,22 @@ static void draw_books_popup(int W, int dock_y, const char *title,
     int pw = std::min(W - 112, 980);
     int cw = 180, ch = 270, cgap = 32;
     int per_row = std::max(1, (pw - 80 + cgap) / (cw + cgap));
-    int rows = std::max(1, static_cast<int>((books.size() + per_row - 1) / per_row));
-    if (rows > 2) rows = 2;
+    int total_rows = std::max(1, static_cast<int>((books.size() + per_row - 1) / per_row));
+    int visible_rows = std::min(2, total_rows);
+    g_popup_max_scroll = std::max(0, total_rows - visible_rows);
+    if (g_popup_scroll > g_popup_max_scroll) g_popup_scroll = g_popup_max_scroll;
+    if (g_popup_scroll < 0) g_popup_scroll = 0;
+
     int hdr_h = 84;
-    int ph = hdr_h + 24 + rows * (ch + 68) + 28;
+    int footer_h = (g_popup_max_scroll > 0) ? 58 : 0;
+    int ph = hdr_h + 24 + visible_rows * (ch + 68) + 28 + footer_h;
     if (ph > dock_y - 60) ph = dock_y - 60;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_popup_box = {px, py, pw, ph};
     r_popup_close = {px + pw - 96, py + 8, 84, 72};
+    r_popup_prev = {0, 0, 0, 0};
+    r_popup_next = {0, 0, 0, 0};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
@@ -1560,10 +1629,12 @@ static void draw_books_popup(int W, int dock_y, const char *title,
     // Covers side by side with reading time ("2 min") or finish date ("Aug 17") below
     int x0 = px + 38;
     int y0 = py + hdr_h + 18;
-    int max_items = std::min(static_cast<int>(books.size()), per_row * rows);
-    for (int i = 0; i < max_items; ++i) {
-        int col = i % per_row;
-        int row = i / per_row;
+    int start_idx = g_popup_scroll * per_row;
+    int end_idx = std::min(static_cast<int>(books.size()), start_idx + per_row * visible_rows);
+    for (int i = start_idx; i < end_idx; ++i) {
+        int rel = i - start_idx;
+        int col = rel % per_row;
+        int row = rel / per_row;
         int bx = x0 + col * (cw + cgap);
         int by = y0 + row * (ch + 68);
         const BsBookRef &ref = books[i];
@@ -1581,6 +1652,23 @@ static void draw_books_popup(int W, int dock_y, const char *title,
         std::string cap = show_duration ? fmt_hm_bs(ref.seconds) : ref.date_str;
         SetFont(f_small, DGRAY);
         DrawTextRect(bx, by + ch + 14, cw, 36, cap.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
+    }
+
+    if (g_popup_max_scroll > 0) {
+        int fy = py + ph - footer_h;
+        r_popup_prev = {px + pw / 2 - 140, fy, 80, footer_h - 10};
+        r_popup_next = {px + pw / 2 + 60, fy, 80, footer_h - 10};
+        SetFont(f_small, g_popup_scroll > 0 ? BLACK : LGRAY);
+        DrawTextRect(r_popup_prev.x, r_popup_prev.y, r_popup_prev.w, r_popup_prev.h,
+                     "<", ALIGN_CENTER | VALIGN_MIDDLE);
+        char ind[24];
+        std::snprintf(ind, sizeof(ind), "%d/%d", g_popup_scroll + 1, g_popup_max_scroll + 1);
+        SetFont(f_small, DGRAY);
+        DrawTextRect(px + pw / 2 - 60, fy, 120, footer_h - 10,
+                     ind, ALIGN_CENTER | VALIGN_MIDDLE);
+        SetFont(f_small, g_popup_scroll < g_popup_max_scroll ? BLACK : LGRAY);
+        DrawTextRect(r_popup_next.x, r_popup_next.y, r_popup_next.w, r_popup_next.h,
+                     ">", ALIGN_CENTER | VALIGN_MIDDLE);
     }
 }
 
@@ -2228,6 +2316,317 @@ static void draw_justified_lines(int x, int y, int w, int line_h,
     }
 }
 
+static void toggle_book_favorite(int idx) {
+    if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
+    BookItem &bk = all_books[idx];
+    int new_fav = bk.favorite ? 0 : 1;
+    long long now_ts = static_cast<long long>(std::time(nullptr));
+
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
+        sqlite3_busy_timeout(db, 3000);
+        const char *sql =
+            "INSERT INTO books_settings(bookid, profileid, favorite, favorite_ts) "
+            "VALUES(?1, 1, ?2, ?3) "
+            "ON CONFLICT(bookid, profileid) DO UPDATE SET favorite = excluded.favorite, favorite_ts = excluded.favorite_ts";
+        sqlite3_stmt *st = nullptr;
+        if (sqlite3_prepare_v2(db, sql, -1, &st, nullptr) == 0 && st) {
+            sqlite3_bind_int64(st, 1, bk.id);
+            sqlite3_bind_int(st, 2, new_fav);
+            sqlite3_bind_int64(st, 3, now_ts);
+            sqlite3_step(st);
+            sqlite3_finalize(st);
+        }
+        sqlite3_close(db);
+    }
+    bk.favorite = new_fav;
+    int fav_cnt = 0;
+    for (const auto &b : all_books) if (b.favorite) ++fav_cnt;
+    for (auto &e : g_cat_status) if (e.key == "FAVORITE") { e.count = fav_cnt; break; }
+}
+
+static void add_book_to_collection(int idx, const std::string &raw_name) {
+    if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
+    size_t s = raw_name.find_first_not_of(" \t\r\n");
+    if (s == std::string::npos) return;
+    size_t e = raw_name.find_last_not_of(" \t\r\n");
+    std::string cname = raw_name.substr(s, e - s + 1);
+    if (cname.empty()) return;
+
+    BookItem &bk = all_books[idx];
+    long long now_ts = static_cast<long long>(std::time(nullptr));
+    long long shelf_id = -1;
+
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
+        sqlite3_busy_timeout(db, 3000);
+        sqlite3_stmt *st = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT id FROM bookshelfs WHERE name = ?1 COLLATE NOCASE LIMIT 1", -1, &st, nullptr) == 0 && st) {
+            sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) shelf_id = sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+        }
+        if (shelf_id > 0) {
+            if (sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 0, ts = ?1 WHERE id = ?2", -1, &st, nullptr) == 0 && st) {
+                sqlite3_bind_int64(st, 1, now_ts);
+                sqlite3_bind_int64(st, 2, shelf_id);
+                sqlite3_step(st);
+                sqlite3_finalize(st);
+            }
+        } else {
+            char uuid_buf[64];
+            std::snprintf(uuid_buf, sizeof(uuid_buf), "%08lX-%04X-7%03X-A%03X-%012llX",
+                          static_cast<unsigned long>(now_ts),
+                          static_cast<unsigned int>(bk.id & 0xFFFF),
+                          static_cast<unsigned int>((now_ts >> 4) & 0x0FFF),
+                          static_cast<unsigned int>((bk.id * 31) & 0x0FFF),
+                          static_cast<unsigned long long>(now_ts * 1000003ULL + bk.id));
+            if (sqlite3_prepare_v2(db, "INSERT INTO bookshelfs(name, is_deleted, ts, uuid) VALUES(?1, 0, ?2, ?3)", -1, &st, nullptr) == 0 && st) {
+                sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(st, 2, now_ts);
+                sqlite3_bind_text(st, 3, uuid_buf, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(st) == SQLITE_DONE) shelf_id = sqlite3_last_insert_rowid(db);
+                sqlite3_finalize(st);
+            }
+        }
+        if (shelf_id > 0) {
+            if (sqlite3_prepare_v2(db,
+                    "INSERT INTO bookshelfs_books(bookshelfid, bookid, ts, is_deleted) VALUES(?1, ?2, ?3, 0) "
+                    "ON CONFLICT(bookshelfid, bookid) DO UPDATE SET is_deleted = 0, ts = excluded.ts",
+                    -1, &st, nullptr) == 0 && st) {
+                sqlite3_bind_int64(st, 1, shelf_id);
+                sqlite3_bind_int64(st, 2, bk.id);
+                sqlite3_bind_int64(st, 3, now_ts);
+                sqlite3_step(st);
+                sqlite3_finalize(st);
+            }
+        }
+        sqlite3_close(db);
+    }
+
+    bool already = false;
+    for (const auto &cn : bk.collections) {
+        if (upper_str(cn) == upper_str(cname)) { already = true; break; }
+    }
+    if (!already) {
+        bk.collections.push_back(cname);
+        std::string key = "COLLECTION: " + upper_str(cname);
+        bool found_col = false;
+        for (auto &ce : g_collections) {
+            if (ce.key == key) { ce.count++; found_col = true; break; }
+        }
+        if (!found_col) {
+            g_collections.push_back({key, cname, 1});
+            g_cat_status.push_back({key, cname, 1});
+        } else {
+            for (auto &e : g_cat_status) if (e.key == key) { e.count++; break; }
+        }
+    }
+}
+
+static void toggle_book_collection(int idx, const std::string &cname) {
+    if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
+    BookItem &bk = all_books[idx];
+    std::string target_up = upper_str(cname);
+    int found_pos = -1;
+    for (size_t i = 0; i < bk.collections.size(); ++i) {
+        if (upper_str(bk.collections[i]) == target_up) {
+            found_pos = static_cast<int>(i);
+            break;
+        }
+    }
+    if (found_pos < 0) {
+        add_book_to_collection(idx, cname);
+        return;
+    }
+
+    long long now_ts = static_cast<long long>(std::time(nullptr));
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
+        sqlite3_busy_timeout(db, 3000);
+        sqlite3_stmt *st = nullptr;
+        long long shelf_id = -1;
+        if (sqlite3_prepare_v2(db, "SELECT id FROM bookshelfs WHERE name = ?1 COLLATE NOCASE LIMIT 1", -1, &st, nullptr) == 0 && st) {
+            sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) shelf_id = sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+        }
+        if (shelf_id > 0) {
+            if (sqlite3_prepare_v2(db,
+                    "UPDATE bookshelfs_books SET is_deleted = 1, ts = ?1 WHERE bookshelfid = ?2 AND bookid = ?3",
+                    -1, &st, nullptr) == 0 && st) {
+                sqlite3_bind_int64(st, 1, now_ts);
+                sqlite3_bind_int64(st, 2, shelf_id);
+                sqlite3_bind_int64(st, 3, bk.id);
+                sqlite3_step(st);
+                sqlite3_finalize(st);
+            }
+        }
+        sqlite3_close(db);
+    }
+
+    bk.collections.erase(bk.collections.begin() + found_pos);
+    std::string key = "COLLECTION: " + target_up;
+    for (auto &ce : g_collections) {
+        if (ce.key == key && ce.count > 0) { ce.count--; break; }
+    }
+    for (auto &e : g_cat_status) {
+        if (e.key == key && e.count > 0) { e.count--; break; }
+    }
+}
+
+static void delete_collection(const std::string &cname) {
+    if (cname.empty()) return;
+    long long now_ts = static_cast<long long>(std::time(nullptr));
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
+        sqlite3_busy_timeout(db, 3000);
+        sqlite3_stmt *st = nullptr;
+        long long shelf_id = -1;
+        if (sqlite3_prepare_v2(db, "SELECT id FROM bookshelfs WHERE name = ?1 COLLATE NOCASE LIMIT 1", -1, &st, nullptr) == 0 && st) {
+            sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW) shelf_id = sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+        }
+        if (shelf_id > 0) {
+            if (sqlite3_prepare_v2(db, "UPDATE bookshelfs_books SET is_deleted = 1, ts = ?1 WHERE bookshelfid = ?2", -1, &st, nullptr) == 0 && st) {
+                sqlite3_bind_int64(st, 1, now_ts);
+                sqlite3_bind_int64(st, 2, shelf_id);
+                sqlite3_step(st);
+                sqlite3_finalize(st);
+            }
+            if (sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 1, ts = ?1 WHERE id = ?2", -1, &st, nullptr) == 0 && st) {
+                sqlite3_bind_int64(st, 1, now_ts);
+                sqlite3_bind_int64(st, 2, shelf_id);
+                sqlite3_step(st);
+                sqlite3_finalize(st);
+            }
+        }
+        sqlite3_close(db);
+    }
+
+    std::string target_up = upper_str(cname);
+    for (auto &bk : all_books) {
+        for (size_t i = 0; i < bk.collections.size(); ) {
+            if (upper_str(bk.collections[i]) == target_up) {
+                bk.collections.erase(bk.collections.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+    }
+    std::string key = "COLLECTION: " + target_up;
+    g_collections.erase(std::remove_if(g_collections.begin(), g_collections.end(),
+                        [&key](const CatEntry &ce) { return ce.key == key; }), g_collections.end());
+    g_cat_status.erase(std::remove_if(g_cat_status.begin(), g_cat_status.end(),
+                        [&key](const CatEntry &ce) { return ce.key == key; }), g_cat_status.end());
+    if (g_active_cat_key == key) {
+        g_active_cat_key = "ALL BOOKS";
+        g_active_cat_label = "ALL BOOKS";
+        update_category_books();
+    }
+}
+
+static void draw_cover_action_menu(int W, int dock_y, int idx) {
+    bool is_fav = (idx >= 0 && idx < static_cast<int>(all_books.size()) && all_books[idx].favorite != 0);
+    int pw = 520, ph = 200;
+    int px = (W - pw) / 2;
+    int py = (dock_y - ph) / 2;
+    r_menu_box = {px, py, pw, ph};
+    r_menu_fav = {px + 24, py + 24, pw - 48, 68};
+    r_menu_coll = {px + 24, py + 108, pw - 48, 68};
+
+    FillArea(px, py, pw, ph, WHITE);
+    DrawRect(px, py, pw, ph, BLACK);
+    DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
+
+    FillArea(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h, 0xF5F5F5);
+    DrawRect(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h, LGRAY);
+    SetFont(f_med, BLACK);
+    DrawTextRect(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h,
+                 is_fav ? "Remove from Favorite" : "Add to Favorite", ALIGN_CENTER | VALIGN_MIDDLE);
+
+    FillArea(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h, 0xF5F5F5);
+    DrawRect(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h, LGRAY);
+    DrawTextRect(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h,
+                 "Add to Collection", ALIGN_CENTER | VALIGN_MIDDLE);
+}
+
+static void draw_collection_popup(int W, int dock_y) {
+    int pw = std::min(W - 112, 760);
+    int rows = std::min(8, static_cast<int>(g_collections.size()));
+    int ph = 200 + (rows > 0 ? rows * 68 : 68) + 28;
+    if (ph > dock_y - 80) ph = dock_y - 80;
+    int px = (W - pw) / 2;
+    int py = (dock_y - ph) / 2;
+    r_coll_box = {px, py, pw, ph};
+    r_coll_close = {px + pw - 86, py + 12, 72, 60};
+
+    FillArea(px, py, pw, ph, WHITE);
+    DrawRect(px, py, pw, ph, BLACK);
+    DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
+
+    SetFont(f_med, BLACK);
+    DrawTextRect(px + 32, py + 18, pw - 120, 48, "COLLECTIONS", ALIGN_LEFT | VALIGN_MIDDLE);
+    SetFont(f_title, BLACK);
+    DrawTextRect(r_coll_close.x, r_coll_close.y, r_coll_close.w, r_coll_close.h, "X", ALIGN_CENTER | VALIGN_MIDDLE);
+
+    int iy = py + 84;
+    int btn_w = 136;
+    r_coll_input_box = {px + 32, iy, pw - 64 - btn_w - 16, 62};
+    r_coll_add_btn = {px + pw - 32 - btn_w, iy, btn_w, 62};
+
+    FillArea(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, 0xFAFAFA);
+    DrawRect(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, BLACK);
+    SetFont(f_small, g_coll_input[0] ? BLACK : MGRAY);
+    DrawTextRect(r_coll_input_box.x + 16, r_coll_input_box.y, r_coll_input_box.w - 32, r_coll_input_box.h,
+                 g_coll_input[0] ? g_coll_input : "Tap to type new collection...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+
+    FillArea(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h, BLACK);
+    SetFont(f_small, WHITE);
+    DrawTextRect(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h,
+                 "Add", ALIGN_CENTER | VALIGN_MIDDLE);
+
+    int ry = iy + 84;
+    for (int i = 0; i < 8; ++i) { r_coll_rows[i] = {0, 0, 0, 0}; r_coll_del[i] = {0, 0, 0, 0}; }
+    if (rows == 0) {
+        SetFont(f_small, MGRAY);
+        DrawTextRect(px + 32, ry, pw - 64, 56, "No existing collections", ALIGN_CENTER | VALIGN_MIDDLE);
+    } else {
+        const BookItem *cur_bk = (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()))
+            ? &all_books[selected_book_idx] : nullptr;
+        for (int i = 0; i < rows; ++i) {
+            bool in_coll = false;
+            if (cur_bk) {
+                std::string cup = upper_str(g_collections[i].label);
+                for (const auto &cn : cur_bk->collections) {
+                    if (upper_str(cn) == cup) { in_coll = true; break; }
+                }
+            }
+            int del_w = 72;
+            r_coll_del[i] = {px + pw - 32 - del_w, ry + i * 68, del_w, 60};
+            r_coll_rows[i] = {px + 32, ry + i * 68, pw - 64 - del_w - 8, 60};
+            FillArea(r_coll_rows[i].x, r_coll_rows[i].y, r_coll_rows[i].w, r_coll_rows[i].h, 0xF5F5F5);
+            DrawRect(r_coll_rows[i].x, r_coll_rows[i].y, r_coll_rows[i].w, r_coll_rows[i].h, LGRAY);
+            std::string row_txt = (in_coll ? "[v] " : "[ ] ") + g_collections[i].label;
+            SetFont(f_small, BLACK);
+            DrawTextRect(r_coll_rows[i].x + 20, r_coll_rows[i].y, r_coll_rows[i].w - 110, r_coll_rows[i].h,
+                         row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            char cb[24];
+            std::snprintf(cb, sizeof(cb), "%d", g_collections[i].count);
+            SetFont(f_tiny, MGRAY);
+            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 84, r_coll_rows[i].y, 64, r_coll_rows[i].h,
+                         cb, ALIGN_RIGHT | VALIGN_MIDDLE);
+
+            FillArea(r_coll_del[i].x, r_coll_del[i].y, r_coll_del[i].w, r_coll_del[i].h, 0xF5F5F5);
+            DrawRect(r_coll_del[i].x, r_coll_del[i].y, r_coll_del[i].w, r_coll_del[i].h, LGRAY);
+            SetFont(f_tiny, BLACK);
+            DrawTextRect(r_coll_del[i].x, r_coll_del[i].y, r_coll_del[i].w, r_coll_del[i].h,
+                         "Del", ALIGN_CENTER | VALIGN_MIDDLE);
+        }
+    }
+}
+
 static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     int mx = 56;
     // Header: < Back    Tap cover to read
@@ -2476,6 +2875,8 @@ static void draw_ui() {
     if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0) {
         if (show_detail_view) {
             draw_book_detail_view(W, dock_y, dock_h, selected_book_idx);
+            if (show_coll_popup) draw_collection_popup(W, dock_y);
+            else if (show_cover_menu) draw_cover_action_menu(W, dock_y, selected_book_idx);
             eink_flush(false);
             return;
         }
@@ -3152,6 +3553,59 @@ static int main_handler(int type, int par1, int par2) {
                     break;
                 }
             }
+            if (show_coll_popup) {
+                if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
+                    show_coll_popup = false;
+                    draw_ui();
+                } else if (r_coll_input_box.contains(par1, par2)) {
+                    OpenKeyboard("Collection name", g_coll_input, sizeof(g_coll_input) - 1, KBD_NORMAL,
+                                 [](char *text) {
+                                     if (text) {
+                                         std::snprintf(g_coll_input, sizeof(g_coll_input), "%s", text);
+                                     }
+                                     draw_ui();
+                                 });
+                } else if (r_coll_add_btn.contains(par1, par2)) {
+                    if (g_coll_input[0]) {
+                        add_book_to_collection(selected_book_idx, g_coll_input);
+                        g_coll_input[0] = '\0';
+                        show_coll_popup = false;
+                        draw_ui();
+                    }
+                } else {
+                    for (int i = 0; i < 8 && i < static_cast<int>(g_collections.size()); ++i) {
+                        if (r_coll_del[i].contains(par1, par2)) {
+                            delete_collection(g_collections[i].label);
+                            draw_ui();
+                            break;
+                        }
+                        if (r_coll_rows[i].contains(par1, par2)) {
+                            toggle_book_collection(selected_book_idx, g_collections[i].label);
+                            draw_ui();
+                            break;
+                        }
+                    }
+                }
+                ptr_down_ms = 0;
+                break;
+            }
+            if (show_cover_menu) {
+                if (r_menu_fav.contains(par1, par2)) {
+                    toggle_book_favorite(selected_book_idx);
+                    show_cover_menu = false;
+                    draw_ui();
+                } else if (r_menu_coll.contains(par1, par2)) {
+                    show_cover_menu = false;
+                    show_coll_popup = true;
+                    g_coll_input[0] = '\0';
+                    draw_ui();
+                } else {
+                    show_cover_menu = false;
+                    draw_ui();
+                }
+                ptr_down_ms = 0;
+                break;
+            }
             if (r_detail_back.contains(par1, par2)) {
                 show_detail_view = false;
                 draw_ui();
@@ -3159,7 +3613,13 @@ static int main_handler(int type, int par1, int par2) {
                 break;
             }
             if (r_hero_cover.contains(par1, par2)) {
-                open_book_idx(selected_book_idx);
+                bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
+                if (is_long) {
+                    show_cover_menu = true;
+                    draw_ui();
+                } else {
+                    open_book_idx(selected_book_idx);
+                }
                 ptr_down_ms = 0;
                 break;
             }
@@ -3193,11 +3653,20 @@ static int main_handler(int type, int par1, int par2) {
             break;
         }
         if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0 && g_page != 0) {
-            // Close Calendar / Year popup if open
+            // Handle Calendar / Year popup (scroll or close)
             if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
-                g_cal_popup_day = 0;
-                g_year_popup_month = 0;
-                draw_ui();
+                if (g_popup_max_scroll > 0 && r_popup_prev.contains(par1, par2)) {
+                    if (g_popup_scroll > 0) --g_popup_scroll;
+                    draw_ui();
+                } else if (g_popup_max_scroll > 0 && r_popup_next.contains(par1, par2)) {
+                    if (g_popup_scroll < g_popup_max_scroll) ++g_popup_scroll;
+                    draw_ui();
+                } else {
+                    g_cal_popup_day = 0;
+                    g_year_popup_month = 0;
+                    g_popup_scroll = 0;
+                    draw_ui();
+                }
                 ptr_down_ms = 0;
                 break;
             }
@@ -3238,6 +3707,7 @@ static int main_handler(int type, int par1, int par2) {
                 for (int d = 1; d <= g_cal_stats.days; ++d) {
                     if (r_cal_days[d - 1].contains(par1, par2) && !g_cal_stats.day_books[d - 1].empty()) {
                         g_cal_popup_day = d;
+                        g_popup_scroll = 0;
                         draw_ui();
                         break;
                     }
@@ -3246,6 +3716,7 @@ static int main_handler(int type, int par1, int par2) {
                 for (int m = 0; m < 12; ++m) {
                     if (r_year_rows[m].contains(par1, par2) && !g_year_books.month_books[m].empty()) {
                         g_year_popup_month = m + 1;
+                        g_popup_scroll = 0;
                         draw_ui();
                         break;
                     }
