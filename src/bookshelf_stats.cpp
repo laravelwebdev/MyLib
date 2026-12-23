@@ -3597,10 +3597,140 @@ static void ensure_mylib_registered() {
     }
 }
 
+extern "C" int mylib_tracker_run(void);
+
+static void ensure_tracker_autostart() {
+    const char *handler_dir  = "/mnt/ext1/system/bin";
+    const char *handler_path = "/mnt/ext1/system/bin/mylib-handler.app";
+    const char *sys_ext      = "/ebrmain/config/extensions.cfg";
+    const char *usr_ext      = "/mnt/ext1/system/config/extensions.cfg";
+    const char *bak_ext      = "/mnt/ext1/system/config/extensions.cfg.mylib-backup";
+
+    // 1. Write handler wrapper script if missing
+    mkdir(handler_dir, 0755);
+    FILE *hf = std::fopen(handler_path, "rb");
+    if (hf) {
+        std::fclose(hf);
+    } else {
+        hf = std::fopen(handler_path, "wb");
+        if (hf) {
+            const char *script =
+                "#!/bin/sh\n"
+                "# MyLib autostart v1\n"
+                "self=\"mylib-handler.app\"\n"
+                "app=\"/mnt/ext1/applications/MyLib.app\"\n"
+                "cfg=\"/mnt/ext1/system/config/extensions.cfg\"\n"
+                "[ -f \"$cfg\" ] || cfg=\"/ebrmain/config/extensions.cfg\"\n"
+                "[ -x \"$app\" ] && \"$app\" --daemon </dev/null >/dev/null 2>&1 &\n"
+                "find_app() {\n"
+                "    for dir in /ebrmain/bin /mnt/ext1/system/bin /mnt/ext1/applications; do\n"
+                "        [ -x \"$dir/$1\" ] && { echo \"$dir/$1\"; return 0; }\n"
+                "    done\n"
+                "    return 1\n"
+                "}\n"
+                "fmt=epub\n"
+                "case \"$1\" in\n"
+                "    *.fb2|*.fb2.zip|*.fb2.gz) fmt=fb2 ;;\n"
+                "    *.[cC][bB][zZ]) fmt=cbz ;;\n"
+                "    *.pdf) fmt=pdf ;;\n"
+                "esac\n"
+                "reader=\"\"\n"
+                "apps=$(grep -i \"^$fmt:\" \"$cfg\" 2>/dev/null | head -n 1 | cut -d: -f4)\n"
+                "after_self=0\n"
+                "IFS=,\n"
+                "for name in $apps; do\n"
+                "    if [ \"$after_self\" = 0 ]; then\n"
+                "        [ \"$name\" = \"$self\" ] && after_self=1\n"
+                "        continue\n"
+                "    fi\n"
+                "    reader=$(find_app \"$name\") && break\n"
+                "    case \"$name\" in\n"
+                "        *_with_*) reader=$(find_app \"${name%%_with_*}.app\") && break ;;\n"
+                "    esac\n"
+                "done\n"
+                "unset IFS\n"
+                "[ -n \"$reader\" ] || reader=\"/ebrmain/bin/eink-reader.app\"\n"
+                "exec \"$reader\" \"$@\"\n";
+            std::fputs(script, hf);
+            std::fclose(hf);
+            chmod(handler_path, 0755);
+        }
+    }
+
+    // 2. Patch user extensions.cfg once (backing up first)
+    std::string raw;
+    FILE *ef = std::fopen(usr_ext, "rb");
+    if (!ef) ef = std::fopen(sys_ext, "rb");
+    if (ef) {
+        std::fseek(ef, 0, SEEK_END);
+        long sz = std::ftell(ef);
+        std::fseek(ef, 0, SEEK_SET);
+        if (sz > 0 && sz < 512 * 1024) {
+            raw.resize(static_cast<size_t>(sz));
+            if (std::fread(&raw[0], 1, static_cast<size_t>(sz), ef) != static_cast<size_t>(sz)) {
+                raw.clear();
+            }
+        }
+        std::fclose(ef);
+    }
+
+    if (!raw.empty() && raw.find("mylib-handler.app") == std::string::npos) {
+        FILE *bf = std::fopen(bak_ext, "rb");
+        if (bf) {
+            std::fclose(bf);
+        } else {
+            bf = std::fopen(bak_ext, "wb");
+            if (bf) {
+                std::fwrite(raw.data(), 1, raw.size(), bf);
+                std::fclose(bf);
+            }
+        }
+
+        const char *exts[] = {"epub:", "pdf:", "fb2:", "cbz:"};
+        std::string out;
+        out.reserve(raw.size() + 256);
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            size_t nl = raw.find('\n', pos);
+            if (nl == std::string::npos) nl = raw.size();
+            std::string line = raw.substr(pos, nl - pos);
+            for (const char *ex : exts) {
+                if (line.compare(0, std::strlen(ex), ex) == 0) {
+                    // Find 3rd colon (field 4 is handler list)
+                    int colons = 0;
+                    for (size_t c = 0; c < line.size(); ++c) {
+                        if (line[c] == ':') {
+                            ++colons;
+                            if (colons == 3) {
+                                line.insert(c + 1, "mylib-handler.app,");
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            out += line;
+            if (nl < raw.size()) out += '\n';
+            pos = nl + 1;
+        }
+        FILE *wf = std::fopen(usr_ext, "wb");
+        if (wf) {
+            std::fwrite(out.data(), 1, out.size(), wf);
+            std::fclose(wf);
+        }
+    }
+
+    // 3. Start daemon right away in background (PID lock prevents duplicates)
+    std::system("/mnt/ext1/applications/MyLib.app --daemon </dev/null >/dev/null 2>&1 &");
+}
+
 int main(int argc, char **argv) {
-    (void)argc;
-    (void)argv;
+    if (argc > 1 && std::strcmp(argv[1], "--daemon") == 0) {
+        return mylib_tracker_run();
+    }
     ensure_mylib_registered();
+    ensure_tracker_autostart();
     InkViewMain(main_handler);
     return 0;
 }
