@@ -187,7 +187,7 @@ static bool show_apps_view = false;
 static bool show_detail_view = false;
 static int selected_book_idx = 0;
 static std::string g_detail_synopsis;
-static int g_detail_synopsis_idx = -1;
+static long long g_detail_synopsis_id = -1;
 static int g_desc_scroll_line = 0;
 static int g_desc_max_scroll = 0;
 static Rect r_desc_box;
@@ -584,6 +584,11 @@ static void draw_progress_bar(int x, int y, int w, int h, int pct) {
 }
 
 static void load_data() {
+    long long prev_selected_id = -1;
+    if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
+        prev_selected_id = all_books[selected_book_idx].id;
+    }
+    g_detail_synopsis_id = -1;
     free_all_covers();
     all_books.clear();
     categories.clear();
@@ -874,6 +879,17 @@ static void load_data() {
             sqlite3_finalize(stmt);
         }
         sqlite3_close(bsdb);
+    }
+    if (prev_selected_id >= 0) {
+        for (size_t i = 0; i < all_books.size(); ++i) {
+            if (all_books[i].id == prev_selected_id) {
+                selected_book_idx = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    if (selected_book_idx >= static_cast<int>(all_books.size())) {
+        selected_book_idx = 0;
     }
     g_data_loaded = true;
 }
@@ -1993,20 +2009,23 @@ static std::string query_db_description(long long book_id) {
 }
 
 static const std::string &get_book_synopsis(int idx) {
-    if (idx != g_detail_synopsis_idx) {
-        g_detail_synopsis_idx = idx;
+    if (idx < 0 || idx >= static_cast<int>(all_books.size())) {
         g_detail_synopsis.clear();
-        if (idx >= 0 && idx < static_cast<int>(all_books.size())) {
-            const BookItem &b = all_books[idx];
-            // 1. Prefer books_impl.description column in explorer-3.db (if present)
-            g_detail_synopsis = query_db_description(b.id);
-            // 2. Fallback: extract <dc:description> from local EPUB
-            if (g_detail_synopsis.empty() && b.is_local && !b.full_path.empty()) {
-                g_detail_synopsis = extract_epub_synopsis(b.full_path);
-            }
-            if (g_detail_synopsis.empty()) {
-                g_detail_synopsis = "No description available for this book yet.";
-            }
+        g_detail_synopsis_id = -1;
+        return g_detail_synopsis;
+    }
+    const BookItem &b = all_books[idx];
+    if (b.id != g_detail_synopsis_id) {
+        g_detail_synopsis_id = b.id;
+        g_detail_synopsis.clear();
+        // 1. Prefer books_impl.description column in explorer-3.db (if present)
+        g_detail_synopsis = query_db_description(b.id);
+        // 2. Fallback: extract <dc:description> from local EPUB
+        if (g_detail_synopsis.empty() && b.is_local && !b.full_path.empty()) {
+            g_detail_synopsis = extract_epub_synopsis(b.full_path);
+        }
+        if (g_detail_synopsis.empty()) {
+            g_detail_synopsis = "No description available for this book yet.";
         }
     }
     return g_detail_synopsis;
@@ -3338,7 +3357,7 @@ static int main_handler(int type, int par1, int par2) {
                     g_sync_msg = res.message;
                     g_sync_state = 3;
                     if (g_sync_ok) {
-                        g_detail_synopsis_idx = -1;
+                        g_detail_synopsis_id = -1;
                         load_data();
                         load_betterstats_year(g_stats_year);
                         load_betterstats_month(g_cal_year, g_cal_month);
