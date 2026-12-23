@@ -228,52 +228,6 @@ static int read_text_file(const char *path, char **out_data, size_t *out_size)
     return 1;
 }
 
-static int write_file_atomic(const char *path, const char *data, size_t size)
-{
-    char tmp[1024];
-    int n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
-    if (n < 0 || (size_t)n >= sizeof(tmp))
-        return 0;
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0)
-        return 0;
-    size_t written = 0;
-    while (written < size) {
-        ssize_t w = write(fd, data + written, size - written);
-        if (w <= 0)
-            break;
-        written += (size_t)w;
-    }
-    int ok = written == size && fsync(fd) == 0;
-    if (close(fd) != 0)
-        ok = 0;
-    if (ok && rename(tmp, path) != 0)
-        ok = 0;
-    if (!ok)
-        unlink(tmp);
-    return ok;
-}
-
-static int ensure_parent_dir(const char *path)
-{
-    char buf[1024];
-    int n = snprintf(buf, sizeof(buf), "%s", path);
-    if (n < 0 || (size_t)n >= sizeof(buf))
-        return 0;
-    char *slash = strrchr(buf, '/');
-    if (!slash)
-        return 1;
-    *slash = '\0';
-    for (char *p = buf + 1; *p; ++p) {
-        if (*p == '/') {
-            *p = '\0';
-            mkdir(buf, 0755);
-            *p = '/';
-        }
-    }
-    return mkdir(buf, 0755) == 0 || errno == EEXIST;
-}
-
 static int copy_file_atomic(const char *src, const char *dst)
 {
     char tmp[1024];
