@@ -508,8 +508,8 @@ static std::string format_duration(long long secs) {
     long long hrs = mins / 60;
     mins %= 60;
     char buf[32];
-    if (hrs > 0) std::snprintf(buf, sizeof(buf), "%lldh%lldm", hrs, mins);
-    else std::snprintf(buf, sizeof(buf), "%lldm", mins > 0 ? mins : 1);
+    if (hrs > 0) std::snprintf(buf, sizeof(buf), "%lldh%02lldm", hrs, mins);
+    else std::snprintf(buf, sizeof(buf), "%lld min", mins);
     return buf;
 }
 
@@ -803,39 +803,6 @@ static void load_data() {
             sqlite3_finalize(stmt);
         } else if (g_stats.total_seconds >= 30 && g_stats.timed_pages > 0) {
             g_stats.pages_per_min = static_cast<double>(g_stats.timed_pages) / (static_cast<double>(g_stats.total_seconds) / 60.0);
-        }
-
-        // Prefer hybrid page_reads table (immune to glossary jumps & backwards flips)
-        const char *sql_pr_global =
-            "SELECT COUNT(*), IFNULL(SUM(seconds),0) FROM page_reads WHERE seconds >= 5";
-        if (sqlite3_prepare_v2(bsdb, sql_pr_global, -1, &stmt, nullptr) == 0 && stmt) {
-            if (sqlite3_step(stmt) == SQLITE_ROW) {
-                long long pr_pages = sqlite3_column_int64(stmt, 0);
-                long long pr_secs = sqlite3_column_int64(stmt, 1);
-                if (pr_pages > 0 && pr_secs >= 20) {
-                    g_stats.pages_per_min = static_cast<double>(pr_pages) / (static_cast<double>(pr_secs) / 60.0);
-                }
-            }
-            sqlite3_finalize(stmt);
-        }
-        const char *sql_pr_book =
-            "SELECT book_id, COUNT(*), IFNULL(SUM(seconds),0) FROM page_reads WHERE seconds >= 5 GROUP BY book_id";
-        if (sqlite3_prepare_v2(bsdb, sql_pr_book, -1, &stmt, nullptr) == 0 && stmt) {
-            while (sqlite3_step(stmt) == SQLITE_ROW) {
-                long long bid = sqlite3_column_int64(stmt, 0);
-                int pr_pages = sqlite3_column_int(stmt, 1);
-                long long pr_secs = sqlite3_column_int64(stmt, 2);
-                if (pr_pages > 0 && pr_secs > 0) {
-                    for (auto &b : all_books) {
-                        if (b.id == bid) {
-                            b.pages_read_stat = pr_pages;
-                            if (pr_secs > b.read_seconds) b.read_seconds = pr_secs;
-                            break;
-                        }
-                    }
-                }
-            }
-            sqlite3_finalize(stmt);
         }
 
         // Exact better-stats current streak (noon-to-noon consecutive days with >= 60s reading)
