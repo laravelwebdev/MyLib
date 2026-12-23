@@ -1,0 +1,1347 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "db_fixer_online.h"
+
+#include "sqlite3.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define DEFAULT_CONFIG_PATH "/mnt/ext1/applications/config/pbdbfixer.json"
+#define DEFAULT_CACHE_PATH "/mnt/ext1/applications/config/pbdbfixer_books.json"
+#define DEFAULT_STORAGE_ROOT "/mnt/ext1"
+#define MAX_JSON_SIZE (16U * 1024U * 1024U)
+#define MAX_REDIS_RESP (16U * 1024U * 1024U)
+
+static const char *const JUNK_FOLDERS[] = {
+    ".Spotlight-V100",
+    ".fseventsd",
+    "System Volume Information"
+};
+
+typedef struct {
+    char *key;
+    char *title;
+    char *authors;
+    char *series;
+    int has_num;
+    double numinseries;
+    char *filename;
+    char *pb_cloud_filename;
+    char *pb_fast_hash;
+    char *category;
+    char *description;
+} fixer_book;
+
+typedef struct {
+    fixer_book *items;
+    size_t count;
+    size_t cap;
+} fixer_book_list;
+
+typedef struct {
+    int64_t id;
+    char *title;
+    char *author;
+    char *series;
+    int has_num;
+    double numinseries;
+    char *category;
+    char *description;
+} db_book_row;
+
+typedef struct {
+    char *filename_lower;
+    size_t row_idx;
+} db_filename_map;
+
+typedef struct {
+    char *hash;
+    size_t row_idx;
+} db_hash_map;
+
+typedef struct {
+    char *key;
+    int64_t id;
+} genre_map_entry;
+
+static void set_msg(bs_db_fix_result *out, const char *msg)
+{
+    snprintf(out->message, sizeof(out->message), "%s", msg ? msg : "");
+}
+
+static char *dup_str(const char *s)
+{
+    if (!s)
+        s = "";
+    size_t n = strlen(s);
+    char *copy = malloc(n + 1);
+    if (copy)
+        memcpy(copy, s, n + 1);
+    return copy;
+}
+
+static char *dup_trimmed(const char *s)
+{
+    if (!s)
+        return dup_str("");
+    while (*s && isspace((unsigned char)*s))
+        ++s;
+    size_t n = strlen(s);
+    while (n > 0 && isspace((unsigned char)s[n - 1]))
+        --n;
+    char *copy = malloc(n + 1);
+    if (copy) {
+        memcpy(copy, s, n);
+        copy[n] = '\0';
+    }
+    return copy;
+}
+
+static char *dup_lower_ascii(const char *s)
+{
+    char *copy = dup_str(s);
+    if (!copy)
+        return NULL;
+    for (unsigned char *p = (unsigned char *)copy; *p; ++p)
+        if (*p < 0x80)
+            *p = (unsigned char)tolower(*p);
+    return copy;
+}
+
+static char *dup_basename_trimmed(const char *path)
+{
+    if (!path)
+        return dup_str("");
+    char *trimmed = dup_trimmed(path);
+    if (!trimmed)
+        return NULL;
+    const char *slash = strrchr(trimmed, '/');
+    if (!slash)
+        return trimmed;
+    char *base = dup_trimmed(slash + 1);
+    free(trimmed);
+    return base;
+}
+
+static void first_char_upper(const char *s, char out[8])
+{
+    out[0] = '\0';
+    if (!s || !*s)
+        return;
+    unsigned char c = (unsigned char)s[0];
+    if (c < 0x80) {
+        out[0] = (char)toupper(c);
+        out[1] = '\0';
+        return;
+    }
+    size_t len = 1;
+    if ((c & 0xE0) == 0xC0) len = 2;
+    else if ((c & 0xF0) == 0xE0) len = 3;
+    else if ((c & 0xF8) == 0xF0) len = 4;
+    size_t avail = strlen(s);
+    if (len > avail) len = avail;
+    if (len > 7) len = 7;
+    memcpy(out, s, len);
+    out[len] = '\0';
+}
+
+static void free_book(fixer_book *b)
+{
+    free(b->key);
+    free(b->title);
+    free(b->authors);
+    free(b->series);
+    free(b->filename);
+    free(b->pb_cloud_filename);
+    free(b->pb_fast_hash);
+    free(b->category);
+    free(b->description);
+    memset(b, 0, sizeof(*b));
+}
+
+static void free_book_list(fixer_book_list *list)
+{
+    for (size_t i = 0; i < list->count; ++i)
+        free_book(&list->items[i]);
+    free(list->items);
+    memset(list, 0, sizeof(*list));
+}
+
+static int push_book(fixer_book_list *list, fixer_book *book)
+{
+    if (list->count == list->cap) {
+        size_t new_cap = list->cap ? list->cap * 2 : 32;
+        fixer_book *grown = realloc(list->items, new_cap * sizeof(*grown));
+        if (!grown) {
+            free_book(book);
+            return -1;
+        }
+        list->items = grown;
+        list->cap = new_cap;
+    }
+    list->items[list->count++] = *book;
+    memset(book, 0, sizeof(*book));
+    return 0;
+}
+
+static int read_text_file(const char *path, char **out_data, size_t *out_size)
+{
+    *out_data = NULL;
+    *out_size = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 0;
+    struct stat st;
+    if (fstat(fileno(f), &st) != 0 || st.st_size < 0
+        || (size_t)st.st_size > MAX_JSON_SIZE) {
+        fclose(f);
+        return 0;
+    }
+    size_t sz = (size_t)st.st_size;
+    char *buf = malloc(sz + 1);
+    if (!buf) {
+        fclose(f);
+        return 0;
+    }
+    size_t got = sz > 0 ? fread(buf, 1, sz, f) : 0;
+    int ok = !ferror(f) && got == sz;
+    fclose(f);
+    if (!ok) {
+        free(buf);
+        return 0;
+    }
+    buf[sz] = '\0';
+    *out_data = buf;
+    *out_size = sz;
+    return 1;
+}
+
+static int write_file_atomic(const char *path, const char *data, size_t size)
+{
+    char tmp[1024];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", path, (long)getpid());
+    if (n < 0 || (size_t)n >= sizeof(tmp))
+        return 0;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return 0;
+    size_t written = 0;
+    while (written < size) {
+        ssize_t w = write(fd, data + written, size - written);
+        if (w <= 0)
+            break;
+        written += (size_t)w;
+    }
+    int ok = written == size && fsync(fd) == 0;
+    if (close(fd) != 0)
+        ok = 0;
+    if (ok && rename(tmp, path) != 0)
+        ok = 0;
+    if (!ok)
+        unlink(tmp);
+    return ok;
+}
+
+static int ensure_parent_dir(const char *path)
+{
+    char buf[1024];
+    int n = snprintf(buf, sizeof(buf), "%s", path);
+    if (n < 0 || (size_t)n >= sizeof(buf))
+        return 0;
+    char *slash = strrchr(buf, '/');
+    if (!slash)
+        return 1;
+    *slash = '\0';
+    for (char *p = buf + 1; *p; ++p) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(buf, 0755);
+            *p = '/';
+        }
+    }
+    return mkdir(buf, 0755) == 0 || errno == EEXIST;
+}
+
+static int copy_file_atomic(const char *src, const char *dst)
+{
+    char tmp[1024];
+    int n = snprintf(tmp, sizeof(tmp), "%s.tmp.%ld", dst, (long)getpid());
+    if (n < 0 || (size_t)n >= sizeof(tmp))
+        return 0;
+    FILE *in = fopen(src, "rb");
+    if (!in)
+        return 0;
+    int out_fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out_fd < 0) {
+        fclose(in);
+        return 0;
+    }
+    char buf[8192];
+    int ok = 1;
+    size_t r;
+    while ((r = fread(buf, 1, sizeof(buf), in)) > 0) {
+        size_t off = 0;
+        while (off < r) {
+            ssize_t w = write(out_fd, buf + off, r - off);
+            if (w <= 0) {
+                ok = 0;
+                break;
+            }
+            off += (size_t)w;
+        }
+        if (!ok)
+            break;
+    }
+    if (ferror(in))
+        ok = 0;
+    fclose(in);
+    if (ok && fsync(out_fd) != 0)
+        ok = 0;
+    if (close(out_fd) != 0)
+        ok = 0;
+    if (ok && rename(tmp, dst) != 0)
+        ok = 0;
+    if (!ok)
+        unlink(tmp);
+    return ok;
+}
+
+/* ─── Config & JSON parsing via SQLite JSON1 ─────────────────────────────── */
+
+static int parse_config_json(sqlite3 *mem, const char *json,
+                             char url[512], char token[512])
+{
+    url[0] = '\0';
+    token[0] = '\0';
+    sqlite3_stmt *st = NULL;
+    const char *sql =
+        "SELECT json_extract(?1,'$.UPSTASH_REDIS_URL'),"
+        "       json_extract(?1,'$.UPSTASH_REDIS_TOKEN')";
+    int ok = 0;
+    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, json, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *u = (const char *)sqlite3_column_text(st, 0);
+            const char *t = (const char *)sqlite3_column_text(st, 1);
+            if (u && t && *u && *t) {
+                char *tu = dup_trimmed(u);
+                char *tt = dup_trimmed(t);
+                if (tu && tt && *tu && *tt
+                    && strlen(tu) < 512 && strlen(tt) < 512) {
+                    strcpy(url, tu);
+                    strcpy(token, tt);
+                    ok = 1;
+                }
+                free(tu);
+                free(tt);
+            }
+        }
+    }
+    sqlite3_finalize(st);
+    return ok;
+}
+
+static int parse_books_cache_json(sqlite3 *mem, const char *json,
+                                  fixer_book_list *out)
+{
+    sqlite3_stmt *st = NULL;
+    const char *sql =
+        "SELECT key,"
+        "  IFNULL(json_extract(value,'$.title'),''),"
+        "  IFNULL(json_extract(value,'$.authors'),''),"
+        "  IFNULL(json_extract(value,'$.series'),''),"
+        "  json_extract(value,'$.numinseries'),"
+        "  IFNULL(json_extract(value,'$.filename'),''),"
+        "  IFNULL(json_extract(value,'$.pb_cloud_filename'),''),"
+        "  IFNULL(json_extract(value,'$.pb_fast_hash'),''),"
+        "  IFNULL(json_extract(value,'$.category'),''),"
+        "  COALESCE(json_extract(value,'$.description'),"
+        "           json_extract(value,'$.annotation'),'')"
+        " FROM json_each(?1)";
+    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) != SQLITE_OK)
+        return 0;
+    sqlite3_bind_text(st, 1, json, -1, SQLITE_STATIC);
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        fixer_book b;
+        memset(&b, 0, sizeof(b));
+        b.key = dup_str((const char *)sqlite3_column_text(st, 0));
+        b.title = dup_trimmed((const char *)sqlite3_column_text(st, 1));
+        b.authors = dup_trimmed((const char *)sqlite3_column_text(st, 2));
+        b.series = dup_trimmed((const char *)sqlite3_column_text(st, 3));
+        if (sqlite3_column_type(st, 4) != SQLITE_NULL) {
+            double v = sqlite3_column_double(st, 4);
+            if (isfinite(v)) {
+                b.has_num = 1;
+                b.numinseries = v;
+            }
+        }
+        b.filename = dup_trimmed((const char *)sqlite3_column_text(st, 5));
+        b.pb_cloud_filename = dup_trimmed((const char *)sqlite3_column_text(st, 6));
+        b.pb_fast_hash = dup_trimmed((const char *)sqlite3_column_text(st, 7));
+        b.category = dup_trimmed((const char *)sqlite3_column_text(st, 8));
+        b.description = dup_trimmed((const char *)sqlite3_column_text(st, 9));
+        if (push_book(out, &b) != 0) {
+            sqlite3_finalize(st);
+            return 0;
+        }
+    }
+    sqlite3_finalize(st);
+    return 1;
+}
+
+static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
+                                    fixer_book_list *out)
+{
+    /* Verify there is no Redis error field. */
+    sqlite3_stmt *err_st = NULL;
+    if (sqlite3_prepare_v2(mem, "SELECT json_extract(?1,'$.error')", -1,
+                           &err_st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(err_st, 1, json, -1, SQLITE_STATIC);
+        if (sqlite3_step(err_st) == SQLITE_ROW
+            && sqlite3_column_type(err_st, 0) != SQLITE_NULL) {
+            sqlite3_finalize(err_st);
+            return 0;
+        }
+    }
+    sqlite3_finalize(err_st);
+
+    sqlite3_stmt *st = NULL;
+    const char *sql = "SELECT value FROM json_each(?1,'$.result')";
+    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) != SQLITE_OK)
+        return 0;
+    sqlite3_bind_text(st, 1, json, -1, SQLITE_STATIC);
+
+    sqlite3_stmt *item_st = NULL;
+    const char *item_sql =
+        "SELECT"
+        "  IFNULL(json_extract(?1,'$.metadata.title'),''),"
+        "  IFNULL(json_extract(?1,'$.metadata.authors'),''),"
+        "  IFNULL(json_extract(?1,'$.metadata.series'),''),"
+        "  COALESCE(json_extract(?1,'$.metadata.seriesNumber'),"
+        "           json_extract(?1,'$.metadata.seriesnumber')),"
+        "  COALESCE(json_extract(?1,'$.filename'),"
+        "           json_extract(?1,'$.metadata.filename'),''),"
+        "  COALESCE(json_extract(?1,'$.pocketbookCloudPath'),"
+        "           json_extract(?1,'$.metadata.pocketbookCloudPath'),''),"
+        "  COALESCE(json_extract(?1,'$.pocketbookFastHash'),"
+        "           json_extract(?1,'$.metadata.pocketbookFastHash'),''),"
+        "  COALESCE(json_extract(?1,'$.metadata.category'),"
+        "           json_extract(?1,'$.metadata.genres'),"
+        "           json_extract(?1,'$.metadata.genre'),''),"
+        "  COALESCE(json_extract(?1,'$.metadata.description'),"
+        "           json_extract(?1,'$.description'),"
+        "           json_extract(?1,'$.metadata.annotation'),"
+        "           json_extract(?1,'$.annotation'),'')"
+        " WHERE json_valid(?1) AND json_type(?1) = 'object'";
+    if (sqlite3_prepare_v2(mem, item_sql, -1, &item_st, NULL) != SQLITE_OK) {
+        sqlite3_finalize(st);
+        return 0;
+    }
+
+    int idx = 0;
+    char *pending_key = NULL;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const char *val = (const char *)sqlite3_column_text(st, 0);
+        if ((idx & 1) == 0) {
+            free(pending_key);
+            pending_key = dup_str(val ? val : "");
+        } else if (pending_key && val) {
+            sqlite3_reset(item_st);
+            sqlite3_clear_bindings(item_st);
+            sqlite3_bind_text(item_st, 1, val, -1, SQLITE_STATIC);
+            if (sqlite3_step(item_st) == SQLITE_ROW) {
+                fixer_book b;
+                memset(&b, 0, sizeof(b));
+                b.key = pending_key;
+                pending_key = NULL;
+                b.title = dup_trimmed((const char *)sqlite3_column_text(item_st, 0));
+                b.authors = dup_trimmed((const char *)sqlite3_column_text(item_st, 1));
+                b.series = dup_trimmed((const char *)sqlite3_column_text(item_st, 2));
+                int t = sqlite3_column_type(item_st, 3);
+                if (t == SQLITE_INTEGER || t == SQLITE_FLOAT) {
+                    double v = sqlite3_column_double(item_st, 3);
+                    if (isfinite(v)) {
+                        b.has_num = 1;
+                        b.numinseries = v;
+                    }
+                } else if (t == SQLITE_TEXT) {
+                    const char *ns = (const char *)sqlite3_column_text(item_st, 3);
+                    if (ns && *ns) {
+                        char *end = NULL;
+                        double v = strtod(ns, &end);
+                        if (end != ns && isfinite(v)) {
+                            b.has_num = 1;
+                            b.numinseries = v;
+                        }
+                    }
+                }
+                b.filename = dup_trimmed((const char *)sqlite3_column_text(item_st, 4));
+                b.pb_cloud_filename = dup_basename_trimmed(
+                    (const char *)sqlite3_column_text(item_st, 5));
+                b.pb_fast_hash = dup_trimmed((const char *)sqlite3_column_text(item_st, 6));
+                b.category = dup_trimmed((const char *)sqlite3_column_text(item_st, 7));
+                b.description = dup_trimmed((const char *)sqlite3_column_text(item_st, 8));
+                if (push_book(out, &b) != 0) {
+                    free(pending_key);
+                    sqlite3_finalize(item_st);
+                    sqlite3_finalize(st);
+                    return 0;
+                }
+            }
+        }
+        ++idx;
+    }
+    free(pending_key);
+    sqlite3_finalize(item_st);
+    sqlite3_finalize(st);
+    return 1;
+}
+
+static int save_books_cache_json(sqlite3 *mem, const char *cache_path,
+                                 const fixer_book_list *books)
+{
+    if (!ensure_parent_dir(cache_path))
+        return 0;
+    if (sqlite3_exec(mem, "CREATE TEMP TABLE IF NOT EXISTS _cache(k TEXT, v TEXT)",
+                     NULL, NULL, NULL) != SQLITE_OK)
+        return 0;
+    if (sqlite3_exec(mem, "DELETE FROM _cache", NULL, NULL, NULL) != SQLITE_OK)
+        return 0;
+
+    sqlite3_stmt *ins = NULL;
+    const char *ins_sql =
+        "INSERT INTO _cache(k, v) VALUES(?1, json_object("
+        " 'title', ?2, 'authors', ?3, 'series', ?4, 'numinseries', ?5,"
+        " 'filename', ?6, 'pb_cloud_filename', ?7,"
+        " 'pb_fast_hash', ?8, 'category', ?9, 'description', ?10))";
+    if (sqlite3_prepare_v2(mem, ins_sql, -1, &ins, NULL) != SQLITE_OK)
+        return 0;
+    for (size_t i = 0; i < books->count; ++i) {
+        const fixer_book *b = &books->items[i];
+        sqlite3_reset(ins);
+        sqlite3_clear_bindings(ins);
+        sqlite3_bind_text(ins, 1, b->key ? b->key : "", -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 2, b->title ? b->title : "", -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 3, b->authors ? b->authors : "", -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 4, b->series ? b->series : "", -1, SQLITE_STATIC);
+        if (b->has_num)
+            sqlite3_bind_double(ins, 5, b->numinseries);
+        else
+            sqlite3_bind_null(ins, 5);
+        sqlite3_bind_text(ins, 6, b->filename ? b->filename : "", -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 7, b->pb_cloud_filename ? b->pb_cloud_filename : "",
+                          -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 8, b->pb_fast_hash ? b->pb_fast_hash : "",
+                          -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 9, b->category ? b->category : "", -1, SQLITE_STATIC);
+        sqlite3_bind_text(ins, 10, b->description ? b->description : "",
+                          -1, SQLITE_STATIC);
+        sqlite3_step(ins);
+    }
+    sqlite3_finalize(ins);
+
+    sqlite3_stmt *out_st = NULL;
+    int ok = 0;
+    if (sqlite3_prepare_v2(mem,
+            "SELECT IFNULL(json_group_object(k, json(v)), '{}') FROM _cache",
+            -1, &out_st, NULL) == SQLITE_OK
+        && sqlite3_step(out_st) == SQLITE_ROW) {
+        const char *json = (const char *)sqlite3_column_text(out_st, 0);
+        if (json)
+            ok = write_file_atomic(cache_path, json, strlen(json));
+    }
+    sqlite3_finalize(out_st);
+    return ok;
+}
+
+/* ─── Optional online Upstash Redis fetch via libcurl (dlopen) ───────────── */
+
+typedef struct {
+    char *data;
+    size_t size;
+    size_t cap;
+    int overflow;
+} curl_buf;
+
+static size_t curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    curl_buf *buf = (curl_buf *)userdata;
+    if (size && nmemb > ((size_t)-1) / size)
+        return 0;
+    size_t total = size * nmemb;
+    if (buf->size + total > MAX_REDIS_RESP) {
+        buf->overflow = 1;
+        return 0;
+    }
+    if (buf->size + total + 1 > buf->cap) {
+        size_t new_cap = buf->cap ? buf->cap * 2 : 4096;
+        while (new_cap < buf->size + total + 1)
+            new_cap *= 2;
+        char *grown = realloc(buf->data, new_cap);
+        if (!grown)
+            return 0;
+        buf->data = grown;
+        buf->cap = new_cap;
+    }
+    memcpy(buf->data + buf->size, ptr, total);
+    buf->size += total;
+    buf->data[buf->size] = '\0';
+    return total;
+}
+
+static char *fetch_upstash_hgetall(const char *url, const char *token)
+{
+    /* Minimal libcurl ABI constants (stable across curl 7.x / 8.x). */
+    enum {
+        OPT_WRITEDATA = 10001,
+        OPT_URL = 10002,
+        OPT_POSTFIELDS = 10015,
+        OPT_HTTPHEADER = 10023,
+        OPT_WRITEFUNCTION = 20011,
+        OPT_POST = 47,
+        OPT_TIMEOUT = 13,
+        OPT_CONNECTTIMEOUT = 78,
+        OPT_SSL_VERIFYPEER = 64,
+        OPT_SSL_VERIFYHOST = 81
+    };
+
+    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib)
+        lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib)
+        return NULL;
+
+    typedef void *(*init_fn)(void);
+    typedef int (*setopt_fn)(void *, int, ...);
+    typedef int (*perform_fn)(void *);
+    typedef void (*cleanup_fn)(void *);
+    typedef void *(*slist_append_fn)(void *, const char *);
+    typedef void (*slist_free_fn)(void *);
+
+    init_fn easy_init = (init_fn)dlsym(lib, "curl_easy_init");
+    setopt_fn easy_setopt = (setopt_fn)dlsym(lib, "curl_easy_setopt");
+    perform_fn easy_perform = (perform_fn)dlsym(lib, "curl_easy_perform");
+    cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
+    slist_append_fn slist_append = (slist_append_fn)dlsym(lib, "curl_slist_append");
+    slist_free_fn slist_free = (slist_free_fn)dlsym(lib, "curl_slist_free_all");
+
+    if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup
+        || !slist_append || !slist_free) {
+        dlclose(lib);
+        return NULL;
+    }
+
+    void *curl = easy_init();
+    if (!curl) {
+        dlclose(lib);
+        return NULL;
+    }
+
+    char auth[600];
+    snprintf(auth, sizeof(auth), "Authorization: Bearer %s", token);
+    void *headers = NULL;
+    headers = slist_append(headers, auth);
+    headers = slist_append(headers, "Content-Type: application/json");
+
+    curl_buf buf;
+    memset(&buf, 0, sizeof(buf));
+    const char *body = "[\"HGETALL\",\"books\"]";
+
+    easy_setopt(curl, OPT_URL, url);
+    easy_setopt(curl, OPT_POST, 1L);
+    easy_setopt(curl, OPT_POSTFIELDS, body);
+    easy_setopt(curl, OPT_HTTPHEADER, headers);
+    easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
+    easy_setopt(curl, OPT_WRITEDATA, &buf);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
+    easy_setopt(curl, OPT_TIMEOUT, 25L);
+    easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
+    easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+
+    int rc = easy_perform(curl);
+    slist_free(headers);
+    easy_cleanup(curl);
+    dlclose(lib);
+
+    if (rc != 0 || buf.overflow || !buf.data || buf.size == 0) {
+        free(buf.data);
+        return NULL;
+    }
+    return buf.data;
+}
+
+/* ─── SQLite DB operations (mirrors PBDBFixer database.rs) ───────────────── */
+
+static int opt_f64_eq(int ha, double a, int hb, double b)
+{
+    if (ha && hb)
+        return fabs(a - b) < 1e-9;
+    return !ha && !hb;
+}
+
+static int find_by_hash(const db_hash_map *maps, size_t count, const char *hash)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(maps[i].hash, hash) == 0)
+            return (int)maps[i].row_idx;
+    return -1;
+}
+
+static int find_by_filename(const db_filename_map *maps, size_t count,
+                            const char *lower_name)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (strcmp(maps[i].filename_lower, lower_name) == 0)
+            return (int)maps[i].row_idx;
+    return -1;
+}
+
+static int table_has_column(sqlite3 *db, const char *table, const char *col)
+{
+    char sql[128];
+    snprintf(sql, sizeof(sql), "PRAGMA table_info(%s)", table);
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) != SQLITE_OK)
+        return 0;
+    int found = 0;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const char *name = (const char *)sqlite3_column_text(st, 1);
+        if (name && strcasecmp(name, col) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+
+static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
+                           bs_db_fix_result *stat)
+{
+    if (books->count == 0)
+        return 1;
+
+    if (!table_has_column(db, "books_impl", "description")) {
+        if (sqlite3_exec(db, "ALTER TABLE books_impl ADD COLUMN description TEXT",
+                         NULL, NULL, NULL) != SQLITE_OK)
+            return 0;
+    }
+
+    db_book_row *rows = NULL;
+    size_t row_count = 0, row_cap = 0;
+    db_filename_map *fmap = NULL;
+    size_t fmap_count = 0, fmap_cap = 0;
+    db_hash_map *hmap = NULL;
+    size_t hmap_count = 0, hmap_cap = 0;
+
+    sqlite3_stmt *sel = NULL;
+    const char *sel_sql =
+        "SELECT f.filename, b.id, b.title, b.author, b.series, b.numinseries,"
+        " IFNULL(b.description,'')"
+        " FROM files f JOIN books_impl b ON b.id = f.book_id";
+    if (sqlite3_prepare_v2(db, sel_sql, -1, &sel, NULL) != SQLITE_OK)
+        return 0;
+    while (sqlite3_step(sel) == SQLITE_ROW) {
+        const char *fn = (const char *)sqlite3_column_text(sel, 0);
+        int64_t id = sqlite3_column_int64(sel, 1);
+        size_t idx = row_count;
+        int found = 0;
+        for (size_t i = 0; i < row_count; ++i) {
+            if (rows[i].id == id) {
+                idx = i;
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            if (row_count == row_cap) {
+                size_t nc = row_cap ? row_cap * 2 : 64;
+                db_book_row *gr = realloc(rows, nc * sizeof(*gr));
+                if (!gr) { sqlite3_finalize(sel); goto fail; }
+                rows = gr;
+                row_cap = nc;
+            }
+            db_book_row *r = &rows[row_count];
+            memset(r, 0, sizeof(*r));
+            r->id = id;
+            r->title = dup_str((const char *)sqlite3_column_text(sel, 2));
+            r->author = dup_str((const char *)sqlite3_column_text(sel, 3));
+            r->series = dup_str((const char *)sqlite3_column_text(sel, 4));
+            if (sqlite3_column_type(sel, 5) != SQLITE_NULL) {
+                r->has_num = 1;
+                r->numinseries = sqlite3_column_double(sel, 5);
+            }
+            r->description = dup_str((const char *)sqlite3_column_text(sel, 6));
+            ++row_count;
+        }
+        if (fn && *fn) {
+            char *fl = dup_lower_ascii(fn);
+            if (fl && find_by_filename(fmap, fmap_count, fl) < 0) {
+                if (fmap_count == fmap_cap) {
+                    size_t nc = fmap_cap ? fmap_cap * 2 : 64;
+                    db_filename_map *gf = realloc(fmap, nc * sizeof(*gf));
+                    if (!gf) { free(fl); sqlite3_finalize(sel); goto fail; }
+                    fmap = gf;
+                    fmap_cap = nc;
+                }
+                fmap[fmap_count].filename_lower = fl;
+                fmap[fmap_count].row_idx = idx;
+                ++fmap_count;
+            } else {
+                free(fl);
+            }
+        }
+    }
+    sqlite3_finalize(sel);
+
+    /* Optional fast-hash map (books_fast_hashes + files.fast_hash). */
+    const char *hash_queries[2] = {
+        "SELECT fast_hash, book_id FROM books_fast_hashes",
+        "SELECT lower(hex(fast_hash)), book_id FROM files WHERE fast_hash IS NOT NULL"
+    };
+    for (int q = 0; q < 2; ++q) {
+        sqlite3_stmt *hsel = NULL;
+        if (sqlite3_prepare_v2(db, hash_queries[q], -1, &hsel, NULL) != SQLITE_OK)
+            continue;
+        while (sqlite3_step(hsel) == SQLITE_ROW) {
+            const char *h = (const char *)sqlite3_column_text(hsel, 0);
+            int64_t bid = sqlite3_column_int64(hsel, 1);
+            if (!h || !*h)
+                continue;
+            int idx = -1;
+            for (size_t i = 0; i < row_count; ++i) {
+                if (rows[i].id == bid) {
+                    idx = (int)i;
+                    break;
+                }
+            }
+            if (idx >= 0 && find_by_hash(hmap, hmap_count, h) < 0) {
+                if (hmap_count == hmap_cap) {
+                    size_t nc = hmap_cap ? hmap_cap * 2 : 64;
+                    db_hash_map *gh = realloc(hmap, nc * sizeof(*gh));
+                    if (!gh) { sqlite3_finalize(hsel); goto fail; }
+                    hmap = gh;
+                    hmap_cap = nc;
+                }
+                hmap[hmap_count].hash = dup_str(h);
+                hmap[hmap_count].row_idx = (size_t)idx;
+                ++hmap_count;
+            }
+        }
+        sqlite3_finalize(hsel);
+    }
+
+    sqlite3_stmt *upd = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE books_impl SET title=?1, author=?2, series=?3,"
+            " numinseries=?4, description=?5 WHERE id=?6",
+            -1, &upd, NULL) != SQLITE_OK)
+        goto fail;
+
+    for (size_t i = 0; i < books->count; ++i) {
+        const fixer_book *b = &books->items[i];
+        int match = -1;
+        if (b->pb_fast_hash && *b->pb_fast_hash)
+            match = find_by_hash(hmap, hmap_count, b->pb_fast_hash);
+        if (match < 0 && b->filename && *b->filename) {
+            char *fl = dup_lower_ascii(b->filename);
+            if (fl) {
+                match = find_by_filename(fmap, fmap_count, fl);
+                free(fl);
+            }
+        }
+        if (match < 0 && b->pb_cloud_filename && *b->pb_cloud_filename) {
+            char *cl = dup_lower_ascii(b->pb_cloud_filename);
+            if (cl) {
+                match = find_by_filename(fmap, fmap_count, cl);
+                free(cl);
+            }
+        }
+        if (match < 0) {
+            ++stat->books_skipped;
+            continue;
+        }
+        db_book_row *r = &rows[match];
+        if (b->category && *b->category) {
+            free(r->category);
+            r->category = dup_str(b->category);
+        }
+        int changed = strcmp(r->title, b->title) != 0
+            || strcmp(r->author, b->authors) != 0
+            || strcmp(r->series, b->series) != 0
+            || !opt_f64_eq(r->has_num, r->numinseries, b->has_num, b->numinseries)
+            || strcmp(r->description, b->description) != 0;
+        if (!changed) {
+            ++stat->books_skipped;
+            continue;
+        }
+        sqlite3_reset(upd);
+        sqlite3_clear_bindings(upd);
+        sqlite3_bind_text(upd, 1, b->title, -1, SQLITE_STATIC);
+        sqlite3_bind_text(upd, 2, b->authors, -1, SQLITE_STATIC);
+        sqlite3_bind_text(upd, 3, b->series, -1, SQLITE_STATIC);
+        if (b->has_num)
+            sqlite3_bind_double(upd, 4, b->numinseries);
+        else
+            sqlite3_bind_null(upd, 4);
+        sqlite3_bind_text(upd, 5, b->description, -1, SQLITE_STATIC);
+        sqlite3_bind_int64(upd, 6, r->id);
+        if (sqlite3_step(upd) == SQLITE_DONE && sqlite3_changes(db) > 0) {
+            ++stat->books_updated;
+            free(r->title); r->title = dup_str(b->title);
+            free(r->author); r->author = dup_str(b->authors);
+            free(r->series); r->series = dup_str(b->series);
+            r->has_num = b->has_num;
+            r->numinseries = b->numinseries;
+            free(r->description); r->description = dup_str(b->description);
+        } else {
+            ++stat->books_skipped;
+        }
+    }
+    sqlite3_finalize(upd);
+
+    /* Rebuild genres & booktogenre from matched book categories. */
+    sqlite3_exec(db, "DELETE FROM booktogenre", NULL, NULL, NULL);
+    sqlite3_exec(db, "DELETE FROM genres", NULL, NULL, NULL);
+    sqlite3_exec(db, "DELETE FROM sqlite_sequence WHERE name = 'genres'",
+                 NULL, NULL, NULL);
+    sqlite3_exec(db, "INSERT INTO genres(id, name) VALUES(1, 'ebooks')",
+                 NULL, NULL, NULL);
+
+    genre_map_entry *genres = NULL;
+    size_t gcount = 0, gcap = 0;
+    {
+        genre_map_entry def = { dup_str("ebooks"), 1 };
+        genres = malloc(sizeof(*genres) * 16);
+        if (genres) {
+            gcap = 16;
+            genres[gcount++] = def;
+        } else {
+            free(def.key);
+        }
+    }
+    int64_t next_gid = 2;
+    sqlite3_stmt *gins = NULL;
+    if (sqlite3_prepare_v2(db, "INSERT INTO genres(id, name) VALUES(?1, ?2)",
+                           -1, &gins, NULL) == SQLITE_OK) {
+        for (size_t i = 0; i < row_count; ++i) {
+            if (!rows[i].category || !*rows[i].category)
+                continue;
+            char *key = dup_lower_ascii(rows[i].category);
+            if (!key)
+                continue;
+            int exists = 0;
+            for (size_t g = 0; g < gcount; ++g) {
+                if (strcmp(genres[g].key, key) == 0) {
+                    exists = 1;
+                    break;
+                }
+            }
+            if (exists) {
+                free(key);
+                continue;
+            }
+            sqlite3_reset(gins);
+            sqlite3_clear_bindings(gins);
+            sqlite3_bind_int64(gins, 1, next_gid);
+            sqlite3_bind_text(gins, 2, rows[i].category, -1, SQLITE_STATIC);
+            if (sqlite3_step(gins) == SQLITE_DONE) {
+                if (gcount == gcap) {
+                    size_t nc = gcap ? gcap * 2 : 16;
+                    genre_map_entry *gg = realloc(genres, nc * sizeof(*gg));
+                    if (!gg) {
+                        free(key);
+                        break;
+                    }
+                    genres = gg;
+                    gcap = nc;
+                }
+                genres[gcount].key = key;
+                genres[gcount].id = next_gid;
+                ++gcount;
+                ++next_gid;
+                ++stat->genres_synced;
+            } else {
+                free(key);
+            }
+        }
+        sqlite3_finalize(gins);
+    }
+
+    sqlite3_stmt *glink = NULL;
+    if (sqlite3_prepare_v2(db,
+            "INSERT INTO booktogenre(bookid, genreid) VALUES(?1, ?2)",
+            -1, &glink, NULL) == SQLITE_OK) {
+        for (size_t i = 0; i < row_count; ++i) {
+            int64_t gid = 1;
+            if (rows[i].category && *rows[i].category) {
+                char *key = dup_lower_ascii(rows[i].category);
+                if (key) {
+                    for (size_t g = 0; g < gcount; ++g) {
+                        if (strcmp(genres[g].key, key) == 0) {
+                            gid = genres[g].id;
+                            break;
+                        }
+                    }
+                    free(key);
+                }
+            }
+            sqlite3_reset(glink);
+            sqlite3_clear_bindings(glink);
+            sqlite3_bind_int64(glink, 1, rows[i].id);
+            sqlite3_bind_int64(glink, 2, gid);
+            sqlite3_step(glink);
+        }
+        sqlite3_finalize(glink);
+    }
+    for (size_t g = 0; g < gcount; ++g)
+        free(genres[g].key);
+    free(genres);
+
+    for (size_t i = 0; i < row_count; ++i) {
+        free(rows[i].title);
+        free(rows[i].author);
+        free(rows[i].series);
+        free(rows[i].category);
+        free(rows[i].description);
+    }
+    free(rows);
+    for (size_t i = 0; i < fmap_count; ++i)
+        free(fmap[i].filename_lower);
+    free(fmap);
+    for (size_t i = 0; i < hmap_count; ++i)
+        free(hmap[i].hash);
+    free(hmap);
+    return 1;
+
+fail:
+    for (size_t i = 0; i < row_count; ++i) {
+        free(rows[i].title);
+        free(rows[i].author);
+        free(rows[i].series);
+        free(rows[i].category);
+        free(rows[i].description);
+    }
+    free(rows);
+    for (size_t i = 0; i < fmap_count; ++i)
+        free(fmap[i].filename_lower);
+    free(fmap);
+    for (size_t i = 0; i < hmap_count; ++i)
+        free(hmap[i].hash);
+    free(hmap);
+    return 0;
+}
+
+static int remove_ghost_books(sqlite3 *db)
+{
+    int removed = 0;
+    if (sqlite3_exec(db,
+            "DELETE FROM books_impl WHERE NOT EXISTS"
+            " (SELECT 1 FROM files WHERE files.book_id = books_impl.id)",
+            NULL, NULL, NULL) == SQLITE_OK) {
+        removed = sqlite3_changes(db);
+    }
+    static const char *const cleanup_sql[] = {
+        "DELETE FROM books_settings WHERE bookid NOT IN (SELECT id FROM books_impl)",
+        "DELETE FROM books_fast_hashes WHERE book_id NOT IN (SELECT id FROM books_impl)",
+        "DELETE FROM bookshelfs_books WHERE bookid NOT IN (SELECT id FROM books_impl)",
+        "DELETE FROM booktogenre WHERE bookid NOT IN (SELECT id FROM books_impl)",
+        "DELETE FROM social WHERE bookid NOT IN (SELECT id FROM books_impl)"
+    };
+    for (size_t i = 0; i < sizeof(cleanup_sql) / sizeof(cleanup_sql[0]); ++i)
+        sqlite3_exec(db, cleanup_sql[i], NULL, NULL, NULL);
+    return removed;
+}
+
+static int sync_sort_fields(sqlite3 *db)
+{
+    typedef struct {
+        int64_t id;
+        char *title;
+        char *author;
+        char *ftl;
+        char *fa;
+        char *fal;
+        char *st;
+    } sort_row;
+
+    sort_row *rows = NULL;
+    size_t count = 0, cap = 0;
+    sqlite3_stmt *sel = NULL;
+    if (sqlite3_prepare_v2(db,
+            "SELECT id, title, author, first_title_letter, firstauthor,"
+            " first_author_letter, sort_title FROM books_impl",
+            -1, &sel, NULL) != SQLITE_OK)
+        return 0;
+    while (sqlite3_step(sel) == SQLITE_ROW) {
+        if (count == cap) {
+            size_t nc = cap ? cap * 2 : 64;
+            sort_row *gr = realloc(rows, nc * sizeof(*gr));
+            if (!gr) {
+                sqlite3_finalize(sel);
+                for (size_t i = 0; i < count; ++i) {
+                    free(rows[i].title); free(rows[i].author);
+                    free(rows[i].ftl); free(rows[i].fa);
+                    free(rows[i].fal); free(rows[i].st);
+                }
+                free(rows);
+                return 0;
+            }
+            rows = gr;
+            cap = nc;
+        }
+        sort_row *r = &rows[count++];
+        r->id = sqlite3_column_int64(sel, 0);
+        r->title = dup_str((const char *)sqlite3_column_text(sel, 1));
+        r->author = dup_str((const char *)sqlite3_column_text(sel, 2));
+        r->ftl = dup_str((const char *)sqlite3_column_text(sel, 3));
+        r->fa = dup_str((const char *)sqlite3_column_text(sel, 4));
+        r->fal = dup_str((const char *)sqlite3_column_text(sel, 5));
+        r->st = dup_str((const char *)sqlite3_column_text(sel, 6));
+    }
+    sqlite3_finalize(sel);
+
+    sqlite3_stmt *upd = NULL;
+    int synced = 0;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE books_impl SET first_title_letter=?1, firstauthor=?2,"
+            " first_author_letter=?3, sort_title=?4 WHERE id=?5",
+            -1, &upd, NULL) == SQLITE_OK) {
+        for (size_t i = 0; i < count; ++i) {
+            sort_row *r = &rows[i];
+            char *t = dup_trimmed(r->title);
+            char *a = dup_trimmed(r->author);
+            char ftl[8], fal[8];
+            first_char_upper(t, ftl);
+
+            char *comma = a ? strchr(a, ',') : NULL;
+            char *fa = NULL;
+            if (comma) {
+                size_t len = (size_t)(comma - a);
+                char *tmp = malloc(len + 1);
+                if (tmp) {
+                    memcpy(tmp, a, len);
+                    tmp[len] = '\0';
+                    fa = dup_trimmed(tmp);
+                    free(tmp);
+                }
+            } else {
+                fa = dup_trimmed(a);
+            }
+            first_char_upper(fa, fal);
+
+            if (strcmp(r->ftl, ftl) != 0
+                || strcmp(r->fa, fa ? fa : "") != 0
+                || strcmp(r->fal, fal) != 0
+                || strcmp(r->st, t ? t : "") != 0) {
+                sqlite3_reset(upd);
+                sqlite3_clear_bindings(upd);
+                sqlite3_bind_text(upd, 1, ftl, -1, SQLITE_STATIC);
+                sqlite3_bind_text(upd, 2, fa ? fa : "", -1, SQLITE_STATIC);
+                sqlite3_bind_text(upd, 3, fal, -1, SQLITE_STATIC);
+                sqlite3_bind_text(upd, 4, t ? t : "", -1, SQLITE_STATIC);
+                sqlite3_bind_int64(upd, 5, r->id);
+                if (sqlite3_step(upd) == SQLITE_DONE && sqlite3_changes(db) > 0)
+                    ++synced;
+            }
+            free(fa);
+            free(t);
+            free(a);
+        }
+        sqlite3_finalize(upd);
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+        free(rows[i].title); free(rows[i].author);
+        free(rows[i].ftl); free(rows[i].fa);
+        free(rows[i].fal); free(rows[i].st);
+    }
+    free(rows);
+    return synced;
+}
+
+static int remove_tree(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return 0;
+    if (!S_ISDIR(st.st_mode))
+        return unlink(path) == 0;
+    DIR *dir = opendir(path);
+    if (!dir)
+        return 0;
+    struct dirent *entry;
+    char child[1024];
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        int n = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+        if (n > 0 && (size_t)n < sizeof(child))
+            remove_tree(child);
+    }
+    closedir(dir);
+    return rmdir(path) == 0;
+}
+
+static int clean_system_folders(const char *storage_root)
+{
+    if (!storage_root || !*storage_root)
+        return 0;
+    int cleaned = 0;
+    char path[1024];
+    for (size_t i = 0; i < sizeof(JUNK_FOLDERS) / sizeof(JUNK_FOLDERS[0]); ++i) {
+        int n = snprintf(path, sizeof(path), "%s/%s", storage_root,
+                         JUNK_FOLDERS[i]);
+        if (n < 0 || (size_t)n >= sizeof(path))
+            continue;
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode) && remove_tree(path))
+            ++cleaned;
+    }
+    return cleaned;
+}
+
+/* ─── Public API ─────────────────────────────────────────────────────────── */
+
+static void report_prog(bs_db_fix_progress_cb cb, int pct, const char *step)
+{
+    if (cb)
+        cb(pct, step);
+}
+
+int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
+                         const char *storage_root, bs_db_fix_progress_cb cb,
+                         bs_db_fix_result *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!explorer_path || !*explorer_path) {
+        set_msg(out, "Library database path is unavailable");
+        return -1;
+    }
+    if (!config_path || !*config_path) {
+        set_msg(out, "Config pbdbfixer.json path is missing");
+        return -1;
+    }
+
+    report_prog(cb, 10, "Reading Redis config...");
+    char *cfg_json = NULL;
+    size_t cfg_sz = 0;
+    if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
+        set_msg(out, "Config not found: pbdbfixer.json");
+        return -1;
+    }
+
+    sqlite3 *mem = NULL;
+    if (sqlite3_open(":memory:", &mem) != SQLITE_OK) {
+        sqlite3_close(mem);
+        free(cfg_json);
+        set_msg(out, "Could not initialize JSON parser");
+        return -1;
+    }
+
+    char url[512], token[512];
+    if (!parse_config_json(mem, cfg_json, url, token)) {
+        free(cfg_json);
+        sqlite3_close(mem);
+        set_msg(out, "Invalid UPSTASH_REDIS_URL/TOKEN in config");
+        return -1;
+    }
+    free(cfg_json);
+
+    /* Online-only: fetch directly from Upstash Redis (no offline cache fallback). */
+    report_prog(cb, 25, "Connecting to Upstash Redis...");
+    char *resp = fetch_upstash_hgetall(url, token);
+    if (!resp) {
+        sqlite3_close(mem);
+        set_msg(out, "Online sync failed: cannot reach Redis");
+        return -1;
+    }
+
+    report_prog(cb, 50, "Parsing metadata from Redis...");
+    fixer_book_list books;
+    memset(&books, 0, sizeof(books));
+    if (!parse_redis_hgetall_json(mem, resp, &books) || books.count == 0) {
+        free_book_list(&books);
+        free(resp);
+        sqlite3_close(mem);
+        set_msg(out, "Online sync failed: empty/invalid Redis data");
+        return -1;
+    }
+    free(resp);
+    sqlite3_close(mem);
+    out->used_redis = 1;
+
+    /* Back up explorer-3.db before modifying it. */
+    report_prog(cb, 65, "Backing up explorer-3.db...");
+    char backup_path[1024];
+    int bn = snprintf(backup_path, sizeof(backup_path), "%s.pbdbfixer-bak",
+                      explorer_path);
+    if (bn < 0 || (size_t)bn >= sizeof(backup_path)
+        || !copy_file_atomic(explorer_path, backup_path)) {
+        free_book_list(&books);
+        set_msg(out, "Could not create library database backup");
+        return -1;
+    }
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL)
+        != SQLITE_OK) {
+        if (db)
+            sqlite3_close(db);
+        free_book_list(&books);
+        set_msg(out, "Could not open library database");
+        return -1;
+    }
+    sqlite3_busy_timeout(db, 5000);
+    sqlite3_exec(db, "PRAGMA foreign_keys = OFF", NULL, NULL, NULL);
+
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK) {
+        sqlite3_close(db);
+        free_book_list(&books);
+        set_msg(out, "Library database is busy");
+        return -1;
+    }
+
+    report_prog(cb, 80, "Syncing metadata & genres...");
+    int tx_ok = sync_json_to_db(db, &books, out);
+    if (tx_ok) {
+        report_prog(cb, 92, "Cleaning ghosts & sorting...");
+        out->ghost_books_cleaned = remove_ghost_books(db);
+        out->books_synced = sync_sort_fields(db);
+    }
+    if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
+        out->ok = 1;
+    } else {
+        const char *err = sqlite3_errmsg(db);
+        snprintf(out->message, sizeof(out->message),
+                 "Failed updating DB: %s",
+                 (err && *err) ? err : "unknown error");
+        sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+        sqlite3_close(db);
+        free_book_list(&books);
+        return -1;
+    }
+    sqlite3_close(db);
+    free_book_list(&books);
+
+    out->system_folders_cleaned = clean_system_folders(storage_root);
+    report_prog(cb, 100, "Sync complete!");
+
+    snprintf(out->message, sizeof(out->message),
+             "Updated: %d, Skipped: %d, Ghosts: %d, Genres: %d",
+             out->books_updated, out->books_skipped,
+             out->ghost_books_cleaned, out->genres_synced);
+    return 0;
+}
