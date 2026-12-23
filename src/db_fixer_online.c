@@ -601,7 +601,7 @@ static size_t curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata
     return total;
 }
 
-static char *fetch_upstash_hgetall(const char *url, const char *token)
+static char *upstash_post_cmd(const char *url, const char *token, const char *post_body)
 {
     /* Minimal libcurl ABI constants (stable across curl 7.x / 8.x). */
     enum {
@@ -657,12 +657,11 @@ static char *fetch_upstash_hgetall(const char *url, const char *token)
 
     curl_buf buf;
     memset(&buf, 0, sizeof(buf));
-    const char *body = "[\"HGETALL\",\"books\"]";
 
     easy_setopt(curl, OPT_URL, url);
-    easy_setopt(curl, OPT_POST, 1L);
-    easy_setopt(curl, OPT_POSTFIELDS, body);
     easy_setopt(curl, OPT_HTTPHEADER, headers);
+    easy_setopt(curl, OPT_POST, 1L);
+    easy_setopt(curl, OPT_POSTFIELDS, post_body);
     easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
     easy_setopt(curl, OPT_WRITEDATA, &buf);
     easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
@@ -670,16 +669,21 @@ static char *fetch_upstash_hgetall(const char *url, const char *token)
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
 
-    int rc = easy_perform(curl);
+    int res = easy_perform(curl);
     slist_free(headers);
     easy_cleanup(curl);
     dlclose(lib);
 
-    if (rc != 0 || buf.overflow || !buf.data || buf.size == 0) {
+    if (res != 0 || buf.overflow || !buf.data || buf.size == 0) {
         free(buf.data);
         return NULL;
     }
     return buf.data;
+}
+
+static char *fetch_upstash_hgetall(const char *url, const char *token)
+{
+    return upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
 }
 
 /* ─── SQLite DB operations (mirrors PBDBFixer database.rs) ───────────────── */
@@ -1221,6 +1225,158 @@ static void report_prog(bs_db_fix_progress_cb cb, int pct, const char *step)
         cb(pct, step);
 }
 
+/* ─── Two-way merge sync for readstat.db (sessions & books) ──────────────── */
+
+static void merge_redis_json_into_readstat(sqlite3 *sdb, const char *resp,
+                                           const char *merge_sql)
+{
+    if (!resp || !*resp)
+        return;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(sdb,
+            "SELECT json_extract(?1, '$.result')", -1, &st, NULL) != SQLITE_OK)
+        return;
+    sqlite3_bind_text(st, 1, resp, -1, SQLITE_TRANSIENT);
+    char *arr_json = NULL;
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_TEXT) {
+        const char *txt = (const char *)sqlite3_column_text(st, 0);
+        if (txt && txt[0] == '[')
+            arr_json = strdup(txt);
+    }
+    sqlite3_finalize(st);
+    if (!arr_json)
+        return;
+
+    if (sqlite3_prepare_v2(sdb, merge_sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, arr_json, -1, SQLITE_TRANSIENT);
+        sqlite3_step(st);
+        sqlite3_finalize(st);
+    }
+    free(arr_json);
+}
+
+static void push_readstat_table_to_redis(sqlite3 *sdb, const char *url,
+                                         const char *token, const char *redis_key,
+                                         const char *export_sql)
+{
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(sdb, export_sql, -1, &st, NULL) != SQLITE_OK)
+        return;
+    char *cmd = NULL;
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_TEXT) {
+        const char *arr = (const char *)sqlite3_column_text(st, 0);
+        if (arr) {
+            sqlite3_stmt *cst = NULL;
+            if (sqlite3_prepare_v2(sdb, "SELECT json_array('SET', ?1, ?2)",
+                                   -1, &cst, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(cst, 1, redis_key, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(cst, 2, arr, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(cst) == SQLITE_ROW) {
+                    const char *c = (const char *)sqlite3_column_text(cst, 0);
+                    if (c) cmd = strdup(c);
+                }
+                sqlite3_finalize(cst);
+            }
+        }
+    }
+    sqlite3_finalize(st);
+    if (cmd) {
+        char *resp = upstash_post_cmd(url, token, cmd);
+        free(resp);
+        free(cmd);
+    }
+}
+
+static void sync_readstat_with_redis(const char *url, const char *token,
+                                     bs_db_fix_progress_cb cb)
+{
+    report_prog(cb, 95, "Syncing reading stats with Redis...");
+    sqlite3 *sdb = NULL;
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &sdb,
+                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+        if (sdb) sqlite3_close(sdb);
+        return;
+    }
+    sqlite3_busy_timeout(sdb, 5000);
+
+    const char *ddl =
+        "CREATE TABLE IF NOT EXISTS sessions ("
+        "  book_id INTEGER NOT NULL,"
+        "  start_time INTEGER NOT NULL,"
+        "  end_time INTEGER NOT NULL,"
+        "  active_seconds INTEGER NOT NULL DEFAULT 0,"
+        "  pages_start INTEGER,"
+        "  pages_end INTEGER,"
+        "  recovered INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY (book_id, start_time));"
+        "CREATE TABLE IF NOT EXISTS books ("
+        "  book_id INTEGER PRIMARY KEY,"
+        "  title TEXT, author TEXT, cover TEXT,"
+        "  cpage INTEGER, npage INTEGER, completed INTEGER,"
+        "  completed_ts INTEGER NOT NULL DEFAULT 0,"
+        "  last_seen INTEGER);";
+    sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
+
+    char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
+    char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
+
+    if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        const char *merge_sessions_sql =
+            "INSERT INTO sessions(book_id, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
+            "SELECT json_extract(value,'$.book_id'), json_extract(value,'$.start_time'), "
+            "  json_extract(value,'$.end_time'), IFNULL(json_extract(value,'$.active_seconds'),0), "
+            "  json_extract(value,'$.pages_start'), json_extract(value,'$.pages_end'), "
+            "  IFNULL(json_extract(value,'$.recovered'),0) "
+            "FROM json_each(?1) "
+            "WHERE json_extract(value,'$.book_id') IS NOT NULL AND json_extract(value,'$.start_time') IS NOT NULL "
+            "ON CONFLICT(book_id, start_time) DO UPDATE SET "
+            "  end_time = MAX(sessions.end_time, excluded.end_time), "
+            "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds), "
+            "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start), "
+            "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END, "
+            "  recovered = MIN(sessions.recovered, excluded.recovered);";
+
+        const char *merge_books_sql =
+            "INSERT INTO books(book_id, title, author, cover, cpage, npage, completed, completed_ts, last_seen) "
+            "SELECT json_extract(value,'$.book_id'), json_extract(value,'$.title'), "
+            "  json_extract(value,'$.author'), json_extract(value,'$.cover'), "
+            "  json_extract(value,'$.cpage'), json_extract(value,'$.npage'), "
+            "  IFNULL(json_extract(value,'$.completed'),0), "
+            "  IFNULL(json_extract(value,'$.completed_ts'),0), "
+            "  IFNULL(json_extract(value,'$.last_seen'),0) "
+            "FROM json_each(?1) "
+            "WHERE json_extract(value,'$.book_id') IS NOT NULL "
+            "ON CONFLICT(book_id) DO UPDATE SET "
+            "  title = CASE WHEN length(IFNULL(excluded.title,'')) > 0 THEN excluded.title ELSE books.title END, "
+            "  author = CASE WHEN length(IFNULL(excluded.author,'')) > 0 THEN excluded.author ELSE books.author END, "
+            "  cover = CASE WHEN length(IFNULL(excluded.cover,'')) > 0 THEN excluded.cover ELSE books.cover END, "
+            "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END, "
+            "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)), "
+            "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)), "
+            "  completed_ts = MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)), "
+            "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));";
+
+        merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql);
+        merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql);
+        sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL);
+    }
+    free(s_resp);
+    free(b_resp);
+
+    push_readstat_table_to_redis(sdb, url, token, "mylib:readstat:sessions",
+        "SELECT IFNULL(json_group_array(json_object("
+        "  'book_id',book_id,'start_time',start_time,'end_time',end_time,"
+        "  'active_seconds',active_seconds,'pages_start',pages_start,"
+        "  'pages_end',pages_end,'recovered',recovered)), '[]') FROM sessions;");
+    push_readstat_table_to_redis(sdb, url, token, "mylib:readstat:books",
+        "SELECT IFNULL(json_group_array(json_object("
+        "  'book_id',book_id,'title',title,'author',author,'cover',cover,"
+        "  'cpage',cpage,'npage',npage,'completed',completed,"
+        "  'completed_ts',completed_ts,'last_seen',last_seen)), '[]') FROM books;");
+
+    sqlite3_close(sdb);
+}
+
 int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
                          const char *storage_root, bs_db_fix_progress_cb cb,
                          bs_db_fix_result *out)
@@ -1337,6 +1493,7 @@ int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
     free_book_list(&books);
 
     out->system_folders_cleaned = clean_system_folders(storage_root);
+    sync_readstat_with_redis(url, token, cb);
     report_prog(cb, 100, "Sync complete!");
 
     snprintf(out->message, sizeof(out->message),
