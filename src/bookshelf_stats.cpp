@@ -449,14 +449,16 @@ static std::vector<CatEntry> g_cat_status;
 static std::vector<CatEntry> g_cat_genre;
 static std::vector<CatEntry> g_cat_series;
 static std::vector<CatEntry> g_cat_authors;
+static std::vector<CatEntry> g_cat_favs;
 static std::vector<CatEntry> g_collections;
 static std::string g_active_cat_key = "ALL BOOKS";
 static std::string g_active_cat_label = "ALL BOOKS";
 static bool show_cat_picker = false;
-static int g_picker_tab = 0;   // 0=Status, 1=Genre, 2=Series, 3=Author
+static int g_picker_tab = 0;   // 0=Status, 1=Genre, 2=Series, 3=Author, 4=Fav, 5=Coll
 static int g_picker_page = 0;
-static Rect r_picker_tabs[4];
+static Rect r_picker_tabs[6];
 static Rect r_picker_rows[10];
+static Rect r_picker_del[10];
 static Rect r_picker_prev, r_picker_next, r_picker_close;
 
 // Book detail cover hold menu & Add to Collection popup
@@ -775,15 +777,13 @@ static void load_data() {
             }
 
             g_cat_status.push_back({"ALL BOOKS", "All Books", static_cast<int>(all_books.size())});
-            g_cat_status.push_back({"FAVORITE", "Favorite", cnt_fav});
             g_cat_status.push_back({"RECENTLY READ", "Recently Read", cnt_recent_read});
             g_cat_status.push_back({"RECENTLY ADDED", "Recently Added", static_cast<int>(all_books.size())});
             g_cat_status.push_back({"READING", "Reading", cnt_reading});
             g_cat_status.push_back({"UNREAD", "Unread", cnt_unread});
             g_cat_status.push_back({"FINISHED", "Finished", cnt_finished});
-            for (const auto &ce : g_collections) {
-                g_cat_status.push_back(ce);
-            }
+            g_cat_favs.clear();
+            g_cat_favs.push_back({"FAVORITE", "Favorites", cnt_fav});
 
             for (const auto &e : g_cat_status) {
                 categories.push_back(e.key);
@@ -1640,8 +1640,9 @@ static void draw_books_popup(int W, int dock_y, const char *title,
     SetFont(f_title, BLACK);
     DrawTextRect(px + pw - 86, py + 18, 56, 56, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    // Covers side by side with reading time ("2 min") or finish date ("Aug 17") below
-    int x0 = px + 38;
+    // Covers centered horizontally so left and right margins match exactly
+    int content_w = per_row * cw + (per_row - 1) * cgap;
+    int x0 = px + (pw - content_w) / 2;
     int y0 = py + hdr_h + 18;
     int start_idx = g_popup_scroll * per_row;
     int end_idx = std::min(static_cast<int>(books.size()), start_idx + per_row * visible_rows);
@@ -2356,7 +2357,7 @@ static void toggle_book_favorite(int idx) {
     bk.favorite = new_fav;
     int fav_cnt = 0;
     for (const auto &b : all_books) if (b.favorite) ++fav_cnt;
-    for (auto &e : g_cat_status) if (e.key == "FAVORITE") { e.count = fav_cnt; break; }
+    for (auto &e : g_cat_favs) if (e.key == "FAVORITE") { e.count = fav_cnt; break; }
 }
 
 static void add_book_to_collection(int idx, const std::string &raw_name) {
@@ -2431,9 +2432,6 @@ static void add_book_to_collection(int idx, const std::string &raw_name) {
         }
         if (!found_col) {
             g_collections.push_back({key, cname, 1});
-            g_cat_status.push_back({key, cname, 1});
-        } else {
-            for (auto &e : g_cat_status) if (e.key == key) { e.count++; break; }
         }
     }
 }
@@ -2484,9 +2482,6 @@ static void toggle_book_collection(int idx, const std::string &cname) {
     for (auto &ce : g_collections) {
         if (ce.key == key && ce.count > 0) { ce.count--; break; }
     }
-    for (auto &e : g_cat_status) {
-        if (e.key == key && e.count > 0) { e.count--; break; }
-    }
 }
 
 static void delete_collection(const std::string &cname) {
@@ -2532,8 +2527,6 @@ static void delete_collection(const std::string &cname) {
     std::string key = "COLLECTION: " + target_up;
     g_collections.erase(std::remove_if(g_collections.begin(), g_collections.end(),
                         [&key](const CatEntry &ce) { return ce.key == key; }), g_collections.end());
-    g_cat_status.erase(std::remove_if(g_cat_status.begin(), g_cat_status.end(),
-                        [&key](const CatEntry &ce) { return ce.key == key; }), g_cat_status.end());
     if (g_active_cat_key == key) {
         g_active_cat_key = "ALL BOOKS";
         g_active_cat_label = "ALL BOOKS";
@@ -2543,69 +2536,70 @@ static void delete_collection(const std::string &cname) {
 
 static void draw_cover_action_menu(int W, int dock_y, int idx) {
     bool is_fav = (idx >= 0 && idx < static_cast<int>(all_books.size()) && all_books[idx].favorite != 0);
-    int pw = 520, ph = 200;
+    int pw = std::min(W - 140, 680);
+    int ph = 252;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_menu_box = {px, py, pw, ph};
-    r_menu_fav = {px + 24, py + 24, pw - 48, 68};
-    r_menu_coll = {px + 24, py + 108, pw - 48, 68};
+    r_menu_fav = {px + 36, py + 32, pw - 72, 84};
+    r_menu_coll = {px + 36, py + 136, pw - 72, 84};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
     DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
+    DrawRect(px + 2, py + 2, pw - 4, ph - 4, BLACK);
 
-    FillArea(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h, 0xF5F5F5);
-    DrawRect(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h, LGRAY);
-    SetFont(f_med, BLACK);
+    DrawLine(px + 36, py + 126, px + pw - 36, py + 126, LGRAY);
+    SetFont(f_title, BLACK);
     DrawTextRect(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h,
                  is_fav ? "Remove from Favorite" : "Add to Favorite", ALIGN_CENTER | VALIGN_MIDDLE);
-
-    FillArea(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h, 0xF5F5F5);
-    DrawRect(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h, LGRAY);
     DrawTextRect(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h,
                  "Add to Collection", ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
 static void draw_collection_popup(int W, int dock_y) {
-    int pw = std::min(W - 112, 760);
+    int pw = std::min(W - 96, 880);
     int rows = std::min(8, static_cast<int>(g_collections.size()));
-    int ph = 200 + (rows > 0 ? rows * 68 : 68) + 28;
-    if (ph > dock_y - 80) ph = dock_y - 80;
+    int row_h = 78;
+    int ph = 240 + (rows > 0 ? rows * (row_h + 8) : row_h) + 36;
+    if (ph > dock_y - 60) ph = dock_y - 60;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_coll_box = {px, py, pw, ph};
-    r_coll_close = {px + pw - 86, py + 12, 72, 60};
+    r_coll_close = {px + pw - 96, py + 16, 76, 68};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
     DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
+    DrawRect(px + 2, py + 2, pw - 4, ph - 4, BLACK);
 
-    SetFont(f_med, BLACK);
-    DrawTextRect(px + 32, py + 18, pw - 120, 48, "COLLECTIONS", ALIGN_LEFT | VALIGN_MIDDLE);
     SetFont(f_title, BLACK);
+    DrawTextRect(px + 40, py + 24, pw - 140, 56, "COLLECTIONS", ALIGN_LEFT | VALIGN_MIDDLE);
     DrawTextRect(r_coll_close.x, r_coll_close.y, r_coll_close.w, r_coll_close.h, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    int iy = py + 84;
-    int btn_w = 136;
-    r_coll_input_box = {px + 32, iy, pw - 64 - btn_w - 16, 62};
-    r_coll_add_btn = {px + pw - 32 - btn_w, iy, btn_w, 62};
+    int iy = py + 102;
+    int btn_w = 160;
+    r_coll_input_box = {px + 40, iy, pw - 80 - btn_w - 20, 76};
+    r_coll_add_btn = {px + pw - 40 - btn_w, iy, btn_w, 76};
 
-    FillArea(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, 0xFAFAFA);
+    FillArea(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, WHITE);
     DrawRect(r_coll_input_box.x, r_coll_input_box.y, r_coll_input_box.w, r_coll_input_box.h, BLACK);
-    SetFont(f_small, g_coll_input[0] ? BLACK : MGRAY);
-    DrawTextRect(r_coll_input_box.x + 16, r_coll_input_box.y, r_coll_input_box.w - 32, r_coll_input_box.h,
-                 g_coll_input[0] ? g_coll_input : "Tap to type new collection...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    DrawRect(r_coll_input_box.x + 1, r_coll_input_box.y + 1, r_coll_input_box.w - 2, r_coll_input_box.h - 2, BLACK);
+    SetFont(f_med, g_coll_input[0] ? BLACK : MGRAY);
+    DrawTextRect(r_coll_input_box.x + 22, r_coll_input_box.y, r_coll_input_box.w - 44, r_coll_input_box.h,
+                 g_coll_input[0] ? g_coll_input : "Type new collection name...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
     FillArea(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h, BLACK);
-    SetFont(f_small, WHITE);
+    SetFont(f_med, WHITE);
     DrawTextRect(r_coll_add_btn.x, r_coll_add_btn.y, r_coll_add_btn.w, r_coll_add_btn.h,
                  "Add", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    int ry = iy + 84;
+    int ry = iy + 102;
+    DrawLine(px + 40, ry - 12, px + pw - 40, ry - 12, LGRAY);
     for (int i = 0; i < 8; ++i) { r_coll_rows[i] = {0, 0, 0, 0}; r_coll_del[i] = {0, 0, 0, 0}; }
     if (rows == 0) {
-        SetFont(f_small, MGRAY);
-        DrawTextRect(px + 32, ry, pw - 64, 56, "No existing collections", ALIGN_CENTER | VALIGN_MIDDLE);
+        SetFont(f_med, MGRAY);
+        DrawTextRect(px + 40, ry, pw - 80, row_h, "No existing collections", ALIGN_CENTER | VALIGN_MIDDLE);
     } else {
         const BookItem *cur_bk = (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()))
             ? &all_books[selected_book_idx] : nullptr;
@@ -2617,26 +2611,18 @@ static void draw_collection_popup(int W, int dock_y) {
                     if (upper_str(cn) == cup) { in_coll = true; break; }
                 }
             }
-            int del_w = 72;
-            r_coll_del[i] = {px + pw - 32 - del_w, ry + i * 68, del_w, 60};
-            r_coll_rows[i] = {px + 32, ry + i * 68, pw - 64 - del_w - 8, 60};
-            FillArea(r_coll_rows[i].x, r_coll_rows[i].y, r_coll_rows[i].w, r_coll_rows[i].h, 0xF5F5F5);
-            DrawRect(r_coll_rows[i].x, r_coll_rows[i].y, r_coll_rows[i].w, r_coll_rows[i].h, LGRAY);
-            std::string row_txt = (in_coll ? "[v] " : "[ ] ") + g_collections[i].label;
-            SetFont(f_small, BLACK);
-            DrawTextRect(r_coll_rows[i].x + 20, r_coll_rows[i].y, r_coll_rows[i].w - 110, r_coll_rows[i].h,
+            r_coll_rows[i] = {px + 40, ry + i * (row_h + 8), pw - 80, row_h};
+            if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y, r_coll_rows[i].w, r_coll_rows[i].h, 0xF2F2F2);
+            DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, 0xEAEAEA);
+            std::string row_txt = (in_coll ? "[v]  " : "[ ]  ") + g_collections[i].label;
+            SetFont(f_med, BLACK);
+            DrawTextRect(r_coll_rows[i].x + 20, r_coll_rows[i].y, r_coll_rows[i].w - 110, row_h,
                          row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             char cb[24];
             std::snprintf(cb, sizeof(cb), "%d", g_collections[i].count);
-            SetFont(f_tiny, MGRAY);
-            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 84, r_coll_rows[i].y, 64, r_coll_rows[i].h,
+            SetFont(f_small, MGRAY);
+            DrawTextRect(r_coll_rows[i].x + r_coll_rows[i].w - 84, r_coll_rows[i].y, 64, row_h,
                          cb, ALIGN_RIGHT | VALIGN_MIDDLE);
-
-            FillArea(r_coll_del[i].x, r_coll_del[i].y, r_coll_del[i].w, r_coll_del[i].h, 0xF5F5F5);
-            DrawRect(r_coll_del[i].x, r_coll_del[i].y, r_coll_del[i].w, r_coll_del[i].h, LGRAY);
-            SetFont(f_tiny, BLACK);
-            DrawTextRect(r_coll_del[i].x, r_coll_del[i].y, r_coll_del[i].w, r_coll_del[i].h,
-                         "Del", ALIGN_CENTER | VALIGN_MIDDLE);
         }
     }
 }
@@ -3148,23 +3134,25 @@ static void draw_ui() {
         DrawTextRect(px + 38, py + 24, pw - 150, 52, "FILTER & BROWSE", ALIGN_LEFT | VALIGN_MIDDLE);
         DrawTextRect(px + pw - 86, py + 20, 56, 56, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
-        // 4 Tabs: Status | Genre | Series | Author
+        // 6 Tabs: Status | Genre | Series | Author | Fav | Coll
         int tab_y = py + 94;
-        int tab_w = (pw - 76) / 4;
-        const char *tab_names[4] = {"Status", "Genre", "Series", "Author"};
+        int tab_w = (pw - 76) / 6;
+        const char *tab_names[6] = {"Status", "Genre", "Series", "Author", "Fav", "Coll"};
         DrawLine(px + 38, tab_y + 62, px + pw - 38, tab_y + 62, LGRAY);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 6; ++i) {
             int tx = px + 38 + i * tab_w;
             r_picker_tabs[i] = {tx, tab_y, tab_w, 64};
             bool active = (g_picker_tab == i);
-            SetFont(active ? f_med : f_small, active ? BLACK : MGRAY);
+            SetFont(active ? f_small : f_tiny, active ? BLACK : MGRAY);
             DrawTextRect(tx, tab_y, tab_w, 56, tab_names[i], ALIGN_CENTER | VALIGN_MIDDLE);
-            if (active) FillArea(tx + 18, tab_y + 58, tab_w - 36, 6, BLACK);
+            if (active) FillArea(tx + 12, tab_y + 58, tab_w - 24, 6, BLACK);
         }
 
         const auto &list = (g_picker_tab == 1) ? g_cat_genre
                          : ((g_picker_tab == 2) ? g_cat_series
-                         : ((g_picker_tab == 3) ? g_cat_authors : g_cat_status));
+                         : ((g_picker_tab == 3) ? g_cat_authors
+                         : ((g_picker_tab == 4) ? g_cat_favs
+                         : ((g_picker_tab == 5) ? g_collections : g_cat_status))));
         int per_page = 10;
         int tp = std::max(1, static_cast<int>((list.size() + per_page - 1) / per_page));
         if (g_picker_page >= tp) g_picker_page = tp - 1;
@@ -3175,20 +3163,29 @@ static void draw_ui() {
         int rh = (ph - (ry0 - py) - ftr_h) / per_page;
         for (int i = 0; i < per_page; ++i) {
             int ry = ry0 + i * rh;
+            r_picker_del[i] = {0, 0, 0, 0};
             if (st_idx + i < static_cast<int>(list.size())) {
                 const CatEntry &ce = list[st_idx + i];
-                r_picker_rows[i] = {px + 20, ry, pw - 40, rh};
+                int del_w = (g_picker_tab == 5) ? 74 : 0;
+                r_picker_rows[i] = {px + 20, ry, pw - 40 - del_w - (del_w ? 12 : 0), rh};
                 bool sel = (ce.key == g_active_cat_key);
-                if (sel) FillArea(px + 20, ry + 2, pw - 40, rh - 4, 0xF0F0F0);
+                if (sel) FillArea(px + 20, ry + 2, pw - 40 - del_w, rh - 4, 0xF0F0F0);
                 SetFont(sel ? f_med : f_small, BLACK);
                 int label_h = sel ? 32 : 28;
-                DrawTextRect(px + 42, ry + (rh - label_h) / 2, pw - 260, label_h + 8,
+                DrawTextRect(px + 42, ry + (rh - label_h) / 2, pw - 260 - del_w, label_h + 8,
                              ce.label.c_str(), ALIGN_LEFT | DOTS);
                 char cntb[32];
                 std::snprintf(cntb, sizeof(cntb), "%d book%s", ce.count, ce.count == 1 ? "" : "s");
                 SetFont(f_tiny, MGRAY);
                 int cw = StringWidth(cntb);
-                DrawString(px + pw - 42 - cw, ry + (rh - 22) / 2, cntb);
+                DrawString(px + pw - 42 - del_w - (del_w ? 16 : 0) - cw, ry + (rh - 22) / 2, cntb);
+                if (g_picker_tab == 5) {
+                    r_picker_del[i] = {px + pw - 38 - del_w, ry + (rh - 46) / 2, del_w, 46};
+                    DrawRect(r_picker_del[i].x, r_picker_del[i].y, r_picker_del[i].w, r_picker_del[i].h, LGRAY);
+                    SetFont(f_tiny, BLACK);
+                    DrawTextRect(r_picker_del[i].x, r_picker_del[i].y, r_picker_del[i].w, r_picker_del[i].h,
+                                 "Del", ALIGN_CENTER | VALIGN_MIDDLE);
+                }
                 if (i < per_page - 1) DrawLine(px + 38, ry + rh, px + pw - 38, ry + rh, 0xEAEAEA);
             } else {
                 r_picker_rows[i] = {0, 0, 0, 0};
@@ -3574,9 +3571,11 @@ static int main_handler(int type, int par1, int par2) {
                 } else if (r_coll_input_box.contains(par1, par2)) {
                     OpenKeyboard("Collection name", g_coll_input, sizeof(g_coll_input) - 1, KBD_NORMAL,
                                  [](char *text) {
-                                     if (text) {
-                                         std::snprintf(g_coll_input, sizeof(g_coll_input), "%s", text);
+                                     if (text && text != g_coll_input) {
+                                         std::strncpy(g_coll_input, text, sizeof(g_coll_input) - 1);
+                                         g_coll_input[sizeof(g_coll_input) - 1] = '\0';
                                      }
+                                     show_coll_popup = true;
                                      draw_ui();
                                  });
                 } else if (r_coll_add_btn.contains(par1, par2)) {
@@ -3588,11 +3587,6 @@ static int main_handler(int type, int par1, int par2) {
                     }
                 } else {
                     for (int i = 0; i < 8 && i < static_cast<int>(g_collections.size()); ++i) {
-                        if (r_coll_del[i].contains(par1, par2)) {
-                            delete_collection(g_collections[i].label);
-                            draw_ui();
-                            break;
-                        }
                         if (r_coll_rows[i].contains(par1, par2)) {
                             toggle_book_collection(selected_book_idx, g_collections[i].label);
                             draw_ui();
@@ -3870,7 +3864,9 @@ static int main_handler(int type, int par1, int par2) {
             } else if (r_picker_next.contains(par1, par2)) {
                 const auto &list = (g_picker_tab == 1) ? g_cat_genre
                                  : ((g_picker_tab == 2) ? g_cat_series
-                                 : ((g_picker_tab == 3) ? g_cat_authors : g_cat_status));
+                                 : ((g_picker_tab == 3) ? g_cat_authors
+                                 : ((g_picker_tab == 4) ? g_cat_favs
+                                 : ((g_picker_tab == 5) ? g_collections : g_cat_status))));
                 int tp = std::max(1, static_cast<int>((list.size() + 9) / 10));
                 if (g_picker_page + 1 < tp) {
                     ++g_picker_page;
@@ -3878,7 +3874,7 @@ static int main_handler(int type, int par1, int par2) {
                 }
             } else {
                 bool tab_hit = false;
-                for (int i = 0; i < 4; ++i) {
+                for (int i = 0; i < 6; ++i) {
                     if (r_picker_tabs[i].contains(par1, par2)) {
                         g_picker_tab = i;
                         g_picker_page = 0;
@@ -3890,9 +3886,16 @@ static int main_handler(int type, int par1, int par2) {
                 if (!tab_hit) {
                     const auto &list = (g_picker_tab == 1) ? g_cat_genre
                                      : ((g_picker_tab == 2) ? g_cat_series
-                                     : ((g_picker_tab == 3) ? g_cat_authors : g_cat_status));
+                                     : ((g_picker_tab == 3) ? g_cat_authors
+                                     : ((g_picker_tab == 4) ? g_cat_favs
+                                     : ((g_picker_tab == 5) ? g_collections : g_cat_status))));
                     int st_idx = g_picker_page * 10;
                     for (int i = 0; i < 10; ++i) {
+                        if (g_picker_tab == 5 && r_picker_del[i].contains(par1, par2) && st_idx + i < static_cast<int>(list.size())) {
+                            delete_collection(list[st_idx + i].label);
+                            draw_ui();
+                            break;
+                        }
                         if (r_picker_rows[i].contains(par1, par2) && st_idx + i < static_cast<int>(list.size())) {
                             g_active_cat_key = list[st_idx + i].key;
                             g_active_cat_label = list[st_idx + i].label;
