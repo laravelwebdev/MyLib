@@ -301,6 +301,11 @@ static void write_row(tracker *t, int64_t start_time, int64_t end_time, int64_t 
 
 static void write_current(tracker *t, int64_t present, int64_t end_time)
 {
+    if (end_time < t->cur_pos_ts)
+        end_time = t->cur_pos_ts;
+    if (end_time < t->cur_row_start)
+        end_time = t->cur_row_start;
+
     int64_t elapsed = present - t->cur_row_present;
     if (elapsed < 0) elapsed = 0;
     const int64_t budget = (int64_t)t->cur_row_moved * SECONDS_PER_PAGE_CAP;
@@ -308,7 +313,12 @@ static void write_current(tracker *t, int64_t present, int64_t end_time)
     if (elapsed > avail) elapsed = avail;
 
     if (day_floor(t->cur_row_start) == day_floor(end_time)) {
-        write_row(t, t->cur_row_start, end_time, t->cur_row_base + elapsed);
+        int64_t active = t->cur_row_base + elapsed;
+        const int64_t span = end_time >= t->cur_row_start
+            ? end_time - t->cur_row_start + 1 : 0;
+        if (active > span && span >= t->cur_row_base)
+            active = span;
+        write_row(t, t->cur_row_start, end_time, active);
         t->cur_last_present = present;
         return;
     }
