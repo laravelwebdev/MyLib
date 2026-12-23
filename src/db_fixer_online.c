@@ -353,54 +353,6 @@ static int parse_config_json(sqlite3 *mem, const char *json,
     return ok;
 }
 
-static int parse_books_cache_json(sqlite3 *mem, const char *json,
-                                  fixer_book_list *out)
-{
-    sqlite3_stmt *st = NULL;
-    const char *sql =
-        "SELECT key,"
-        "  IFNULL(json_extract(value,'$.title'),''),"
-        "  IFNULL(json_extract(value,'$.authors'),''),"
-        "  IFNULL(json_extract(value,'$.series'),''),"
-        "  json_extract(value,'$.numinseries'),"
-        "  IFNULL(json_extract(value,'$.filename'),''),"
-        "  IFNULL(json_extract(value,'$.pb_cloud_filename'),''),"
-        "  IFNULL(json_extract(value,'$.pb_fast_hash'),''),"
-        "  IFNULL(json_extract(value,'$.category'),''),"
-        "  COALESCE(json_extract(value,'$.description'),"
-        "           json_extract(value,'$.annotation'),'')"
-        " FROM json_each(?1)";
-    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) != SQLITE_OK)
-        return 0;
-    sqlite3_bind_text(st, 1, json, -1, SQLITE_STATIC);
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        fixer_book b;
-        memset(&b, 0, sizeof(b));
-        b.key = dup_str((const char *)sqlite3_column_text(st, 0));
-        b.title = dup_trimmed((const char *)sqlite3_column_text(st, 1));
-        b.authors = dup_trimmed((const char *)sqlite3_column_text(st, 2));
-        b.series = dup_trimmed((const char *)sqlite3_column_text(st, 3));
-        if (sqlite3_column_type(st, 4) != SQLITE_NULL) {
-            double v = sqlite3_column_double(st, 4);
-            if (isfinite(v)) {
-                b.has_num = 1;
-                b.numinseries = v;
-            }
-        }
-        b.filename = dup_trimmed((const char *)sqlite3_column_text(st, 5));
-        b.pb_cloud_filename = dup_trimmed((const char *)sqlite3_column_text(st, 6));
-        b.pb_fast_hash = dup_trimmed((const char *)sqlite3_column_text(st, 7));
-        b.category = dup_trimmed((const char *)sqlite3_column_text(st, 8));
-        b.description = dup_trimmed((const char *)sqlite3_column_text(st, 9));
-        if (push_book(out, &b) != 0) {
-            sqlite3_finalize(st);
-            return 0;
-        }
-    }
-    sqlite3_finalize(st);
-    return 1;
-}
-
 static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
                                     fixer_book_list *out)
 {
@@ -507,63 +459,6 @@ static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
     sqlite3_finalize(item_st);
     sqlite3_finalize(st);
     return 1;
-}
-
-static int save_books_cache_json(sqlite3 *mem, const char *cache_path,
-                                 const fixer_book_list *books)
-{
-    if (!ensure_parent_dir(cache_path))
-        return 0;
-    if (sqlite3_exec(mem, "CREATE TEMP TABLE IF NOT EXISTS _cache(k TEXT, v TEXT)",
-                     NULL, NULL, NULL) != SQLITE_OK)
-        return 0;
-    if (sqlite3_exec(mem, "DELETE FROM _cache", NULL, NULL, NULL) != SQLITE_OK)
-        return 0;
-
-    sqlite3_stmt *ins = NULL;
-    const char *ins_sql =
-        "INSERT INTO _cache(k, v) VALUES(?1, json_object("
-        " 'title', ?2, 'authors', ?3, 'series', ?4, 'numinseries', ?5,"
-        " 'filename', ?6, 'pb_cloud_filename', ?7,"
-        " 'pb_fast_hash', ?8, 'category', ?9, 'description', ?10))";
-    if (sqlite3_prepare_v2(mem, ins_sql, -1, &ins, NULL) != SQLITE_OK)
-        return 0;
-    for (size_t i = 0; i < books->count; ++i) {
-        const fixer_book *b = &books->items[i];
-        sqlite3_reset(ins);
-        sqlite3_clear_bindings(ins);
-        sqlite3_bind_text(ins, 1, b->key ? b->key : "", -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 2, b->title ? b->title : "", -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 3, b->authors ? b->authors : "", -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 4, b->series ? b->series : "", -1, SQLITE_STATIC);
-        if (b->has_num)
-            sqlite3_bind_double(ins, 5, b->numinseries);
-        else
-            sqlite3_bind_null(ins, 5);
-        sqlite3_bind_text(ins, 6, b->filename ? b->filename : "", -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 7, b->pb_cloud_filename ? b->pb_cloud_filename : "",
-                          -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 8, b->pb_fast_hash ? b->pb_fast_hash : "",
-                          -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 9, b->category ? b->category : "", -1, SQLITE_STATIC);
-        sqlite3_bind_text(ins, 10, b->description ? b->description : "",
-                          -1, SQLITE_STATIC);
-        sqlite3_step(ins);
-    }
-    sqlite3_finalize(ins);
-
-    sqlite3_stmt *out_st = NULL;
-    int ok = 0;
-    if (sqlite3_prepare_v2(mem,
-            "SELECT IFNULL(json_group_object(k, json(v)), '{}') FROM _cache",
-            -1, &out_st, NULL) == SQLITE_OK
-        && sqlite3_step(out_st) == SQLITE_ROW) {
-        const char *json = (const char *)sqlite3_column_text(out_st, 0);
-        if (json)
-            ok = write_file_atomic(cache_path, json, strlen(json));
-    }
-    sqlite3_finalize(out_st);
-    return ok;
 }
 
 /* ─── Optional online Upstash Redis fetch via libcurl (dlopen) ───────────── */

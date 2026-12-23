@@ -3756,7 +3756,9 @@ static void ensure_tracker_autostart() {
     }
 
     // 3. Start daemon right away in background (PID lock prevents duplicates)
-    std::system("/mnt/ext1/applications/MyLib.app --daemon </dev/null >/dev/null 2>&1 &");
+    if (std::system("/mnt/ext1/applications/MyLib.app --daemon </dev/null >/dev/null 2>&1 &") != 0) {
+        // Ignore launch failure
+    }
 }
 
 int main(int argc, char **argv) {
