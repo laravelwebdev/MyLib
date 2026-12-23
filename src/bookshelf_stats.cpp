@@ -78,12 +78,12 @@ long long sqlite3_column_int64(sqlite3_stmt *pStmt, int iCol);
 static constexpr int EVT_INIT = 21;
 static constexpr int EVT_EXIT = 22;
 static constexpr int EVT_SHOW = 23;
-static constexpr int EVT_REPAINT = 24;
+static constexpr int EVT_HIDE = 24;
+static constexpr int EVT_REPAINT = 43;
 static constexpr int EVT_KEYPRESS = 26;
 static constexpr int EVT_POINTERUP = 29;
 static constexpr int EVT_POINTERDOWN = 30;
 static constexpr int EVT_POINTERMOVE = 31;
-static constexpr int EVT_HIDE = 25;
 static constexpr int EVT_POINTERLONG = 32;
 
 static constexpr int KEY_BACK = 0x1b;
