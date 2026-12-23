@@ -488,8 +488,8 @@ static bool check_db_changed() {
     static const char *paths[4] = {
         "/mnt/ext1/system/explorer-3/explorer-3.db",
         "/mnt/ext1/system/explorer-3/explorer-3.db-wal",
-        "/mnt/ext1/system/pbreadstats/betterstats.db",
-        "/mnt/ext1/system/pbreadstats/betterstats.db-wal",
+        "/mnt/ext1/system/pbreadstats/readstat.db",
+        "/mnt/ext1/system/pbreadstats/readstat.db-wal",
     };
     bool changed = false;
     for (int i = 0; i < 4; ++i) {
@@ -740,7 +740,7 @@ static void load_data() {
     }
 
     sqlite3 *bsdb = nullptr;
-    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/betterstats.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
         // Exact better-stats pace & session totals (exclude recovered=1 estimates if column exists)
         const char *sql_sess =
             "SELECT book_id, IFNULL(SUM(active_seconds),0), "
@@ -803,6 +803,39 @@ static void load_data() {
             sqlite3_finalize(stmt);
         } else if (g_stats.total_seconds >= 30 && g_stats.timed_pages > 0) {
             g_stats.pages_per_min = static_cast<double>(g_stats.timed_pages) / (static_cast<double>(g_stats.total_seconds) / 60.0);
+        }
+
+        // Prefer hybrid page_reads table (immune to glossary jumps & backwards flips)
+        const char *sql_pr_global =
+            "SELECT COUNT(*), IFNULL(SUM(seconds),0) FROM page_reads WHERE seconds >= 5";
+        if (sqlite3_prepare_v2(bsdb, sql_pr_global, -1, &stmt, nullptr) == 0 && stmt) {
+            if (sqlite3_step(stmt) == SQLITE_ROW) {
+                long long pr_pages = sqlite3_column_int64(stmt, 0);
+                long long pr_secs = sqlite3_column_int64(stmt, 1);
+                if (pr_pages > 0 && pr_secs >= 20) {
+                    g_stats.pages_per_min = static_cast<double>(pr_pages) / (static_cast<double>(pr_secs) / 60.0);
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+        const char *sql_pr_book =
+            "SELECT book_id, COUNT(*), IFNULL(SUM(seconds),0) FROM page_reads WHERE seconds >= 5 GROUP BY book_id";
+        if (sqlite3_prepare_v2(bsdb, sql_pr_book, -1, &stmt, nullptr) == 0 && stmt) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                long long bid = sqlite3_column_int64(stmt, 0);
+                int pr_pages = sqlite3_column_int(stmt, 1);
+                long long pr_secs = sqlite3_column_int64(stmt, 2);
+                if (pr_pages > 0 && pr_secs > 0) {
+                    for (auto &b : all_books) {
+                        if (b.id == bid) {
+                            b.pages_read_stat = pr_pages;
+                            if (pr_secs > b.read_seconds) b.read_seconds = pr_secs;
+                            break;
+                        }
+                    }
+                }
+            }
+            sqlite3_finalize(stmt);
         }
 
         // Exact better-stats current streak (noon-to-noon consecutive days with >= 60s reading)
@@ -905,7 +938,7 @@ static void load_betterstats_year(int year) {
     g_year_books.year = year;
 
     sqlite3 *bsdb = nullptr;
-    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/betterstats.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
         char sql[256];
         std::snprintf(sql, sizeof(sql),
                       "SELECT date(end_time,'unixepoch','localtime') FROM sessions "
@@ -923,7 +956,7 @@ static void load_betterstats_year(int year) {
             }
             sqlite3_finalize(stmt);
         }
-        // Finished books saved in betterstats.db
+        // Finished books saved in readstat.db
         const char *fsql =
             "SELECT date(completed_ts,'unixepoch','localtime'), IFNULL(title,'?'), IFNULL(book_id,0), IFNULL(cover,'') "
             "FROM books WHERE completed=1 AND completed_ts>0 ORDER BY completed_ts";
@@ -1020,7 +1053,7 @@ static void load_betterstats_month(int year, int month) {
     g_cal_stats.first_weekday = bs_weekday_mon0(year, month, 1);
 
     sqlite3 *bsdb = nullptr;
-    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/betterstats.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
         char sql[512];
         std::snprintf(sql, sizeof(sql),
                       "SELECT CAST(strftime('%%d',s.end_time,'unixepoch','localtime') AS INTEGER), "
@@ -2340,8 +2373,18 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     const char *kpi_lbls[3] = {"Time read", "Time left", "Pages / min"};
     for (int i = 0; i < 3; ++i) {
         int kx = sx + 32 + i * col_w;
+        int max_kw = col_w - 16;
         SetFont(f_title, BLACK);
-        DrawString(kx, kpi_y, kpi_vals[i].c_str());
+        int ky_off = 0;
+        if (StringWidth(kpi_vals[i].c_str()) > max_kw) {
+            SetFont(f_med, BLACK);
+            ky_off = 6;
+        }
+        if (StringWidth(kpi_vals[i].c_str()) > max_kw) {
+            SetFont(f_small, BLACK);
+            ky_off = 10;
+        }
+        DrawString(kx, kpi_y + ky_off, kpi_vals[i].c_str());
         SetFont(f_label, MGRAY);
         DrawString(kx, kpi_y + 60, kpi_lbls[i]);
     }

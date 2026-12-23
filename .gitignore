@@ -1,6 +1,2 @@
 # Secrets
 config/pbdbfixer.json
-
-# Build artifacts
-*.o
-*.app

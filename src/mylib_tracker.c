@@ -13,7 +13,7 @@
 
 #define EXPLORER_DB "/mnt/ext1/system/explorer-3/explorer-3.db"
 #define STATS_DIR   "/mnt/ext1/system/pbreadstats"
-#define STATS_DB    "/mnt/ext1/system/pbreadstats/betterstats.db"
+#define STATS_DB    "/mnt/ext1/system/pbreadstats/readstat.db"
 #define PID_FILE    "/tmp/mylib-tracker.pid"
 
 #define POLL_SEC    10
@@ -73,7 +73,13 @@ static int init_stats_db(sqlite3 **out_db) {
         "  recovered INTEGER NOT NULL DEFAULT 0"
         ");"
         "CREATE INDEX IF NOT EXISTS idx_sessions_book ON sessions(book_id);"
-        "CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(date);";
+        "CREATE INDEX IF NOT EXISTS idx_sessions_date ON sessions(date);"
+        "CREATE TABLE IF NOT EXISTS page_reads ("
+        "  book_id INTEGER NOT NULL,"
+        "  page INTEGER NOT NULL,"
+        "  seconds INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY (book_id, page)"
+        ");";
     char *err = NULL;
     if (sqlite3_exec(db, ddl, NULL, NULL, &err) != SQLITE_OK) {
         if (err) sqlite3_free(err);
@@ -107,6 +113,21 @@ static int get_latest_book_state(long long *out_id, int *out_cpage, long long *o
     }
     sqlite3_close(db);
     return found;
+}
+
+static void record_page_read(sqlite3 *sdb, long long book_id, int page, long long delta_sec) {
+    if (book_id <= 0 || page < 0 || delta_sec <= 0) return;
+    const char *sql =
+        "INSERT INTO page_reads(book_id, page, seconds) VALUES(?, ?, ?) "
+        "ON CONFLICT(book_id, page) DO UPDATE SET seconds = seconds + excluded.seconds;";
+    sqlite3_stmt *stmt = NULL;
+    if (sqlite3_prepare_v2(sdb, sql, -1, &stmt, NULL) == SQLITE_OK) {
+        sqlite3_bind_int64(stmt, 1, book_id);
+        sqlite3_bind_int(stmt, 2, page);
+        sqlite3_bind_int64(stmt, 3, delta_sec);
+        sqlite3_step(stmt);
+        sqlite3_finalize(stmt);
+    }
 }
 
 static long long upsert_session(sqlite3 *sdb, long long sess_id,
@@ -191,6 +212,7 @@ int mylib_tracker_run(void) {
                 if (delta < POLL_SEC) delta = POLL_SEC;
                 if (delta > IDLE_LIMIT) delta = POLL_SEC;
                 cur_active_sec += delta;
+                record_page_read(sdb, bid, last_cpage, delta);
                 cur_sess_id = upsert_session(sdb, cur_sess_id, bid, cur_p_start, cpage,
                                              cur_sess_start, now_t, cur_active_sec);
             } else {
