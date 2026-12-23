@@ -1670,7 +1670,7 @@ static void draw_books_popup(int W, int dock_y, const char *title,
     }
 
     if (g_popup_max_scroll > 0) {
-        int fy = py + ph - footer_h;
+        int fy = py + ph - footer_h - 14;
         DrawLine(px + 28, fy, px + pw - 28, fy, LGRAY);
         r_popup_prev = {px + 28, fy + 6, 170, footer_h - 12};
         r_popup_next = {px + pw - 198, fy + 6, 170, footer_h - 12};
@@ -2656,22 +2656,13 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     SetFont(f_label, DGRAY);
     DrawTextRect(sx + 32, sy + 14, sw - 200, 48, "BOOK STATS", ALIGN_LEFT | VALIGN_MIDDLE);
 
-    // Outlined capsule pill button: STATS >
-    int sb_w = 132, sb_h = 44;
+    // Standard outlined rectangular button matching the app style: STATS >
+    int sb_w = 124, sb_h = 42;
     int sb_x = sx + sw - 32 - sb_w;
     int sb_y = sy + 16;
-    int sb_r = sb_h / 2;
     r_detail_stats_btn = {sb_x - 8, sb_y - 8, sb_w + 16, sb_h + 16};
-    FillArea(sb_x + sb_r, sb_y, sb_w - sb_r * 2, sb_h, WHITE);
-    DrawCircle(sb_x + sb_r, sb_y + sb_r, sb_r, BLACK);
-    DrawCircle(sb_x + sb_w - sb_r, sb_y + sb_r, sb_r, BLACK);
-    FillArea(sb_x + sb_r, sb_y + 2, sb_w - sb_r * 2, sb_h - 4, WHITE);
-    DrawCircle(sb_x + sb_r, sb_y + sb_r, sb_r - 2, WHITE);
-    DrawCircle(sb_x + sb_w - sb_r, sb_y + sb_r, sb_r - 2, WHITE);
-    DrawLine(sb_x + sb_r, sb_y, sb_x + sb_w - sb_r, sb_y, BLACK);
-    DrawLine(sb_x + sb_r, sb_y + sb_h, sb_x + sb_w - sb_r, sb_y + sb_h, BLACK);
-    DrawLine(sb_x + sb_r, sb_y + 1, sb_x + sb_w - sb_r, sb_y + 1, BLACK);
-    DrawLine(sb_x + sb_r, sb_y + sb_h - 1, sb_x + sb_w - sb_r, sb_y + sb_h - 1, BLACK);
+    FillArea(sb_x, sb_y, sb_w, sb_h, WHITE);
+    DrawRect(sb_x, sb_y, sb_w, sb_h, BLACK);
     SetFont(f_tiny, BLACK);
     DrawTextRect(sb_x, sb_y, sb_w, sb_h, "STATS >", ALIGN_CENTER | VALIGN_MIDDLE);
 
@@ -3582,7 +3573,12 @@ static int main_handler(int type, int par1, int par2) {
                     if (sdx < 0) {
                         g_page = (g_page < 4) ? g_page + 1 : 1;
                     } else {
-                        g_page = (g_page > 1) ? g_page - 1 : 0;
+                        if (g_page == 1 && selected_book_idx >= 0) {
+                            g_page = 0;
+                            show_detail_view = true;
+                        } else {
+                            g_page = (g_page > 1) ? g_page - 1 : 0;
+                        }
                     }
                     draw_ui();
                 }
@@ -3722,9 +3718,17 @@ static int main_handler(int type, int par1, int par2) {
             break;
         }
         if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0 && g_page != 0) {
-            // Handle Calendar / Year popup (scroll or close)
+            // Handle Calendar / Year popup (swipe/scroll or close)
             if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
-                if (g_popup_max_scroll > 0 && r_popup_prev.contains(par1, par2)) {
+                int end_x = (par1 == ptr_down_x && ptr_last_x != ptr_down_x) ? ptr_last_x : par1;
+                int end_y = (par2 == ptr_down_y && ptr_last_y != ptr_down_y) ? ptr_last_y : par2;
+                int sdx = end_x - ptr_down_x;
+                int sdy = end_y - ptr_down_y;
+                if (g_popup_max_scroll > 0 && std::abs(sdx) >= 60 && std::abs(sdx) * 10 > std::abs(sdy) * 12) {
+                    if (sdx < 0 && g_popup_scroll < g_popup_max_scroll) ++g_popup_scroll;
+                    else if (sdx > 0 && g_popup_scroll > 0) --g_popup_scroll;
+                    draw_ui();
+                } else if (g_popup_max_scroll > 0 && r_popup_prev.contains(par1, par2)) {
                     if (g_popup_scroll > 0) --g_popup_scroll;
                     draw_ui();
                 } else if (g_popup_max_scroll > 0 && r_popup_next.contains(par1, par2)) {
