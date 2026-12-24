@@ -1347,8 +1347,8 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     if (tx_ok && do_progress) {
         report_prog(cb, 92, "Fixing read progress...");
         if (sqlite3_exec(db,
-                         "UPDATE books_settings SET cpage = npage, position = CAST(npage AS TEXT) "
-                         "WHERE completed = 1 AND npage > 0 AND (IFNULL(cpage, 0) < npage OR IFNULL(position, '') != CAST(npage AS TEXT));",
+                         "UPDATE books_settings SET cpage = npage "
+                         "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage;",
                          NULL, NULL, NULL) == SQLITE_OK) {
             out->progress_fixed = sqlite3_changes(db);
         }
