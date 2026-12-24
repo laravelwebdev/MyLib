@@ -1346,12 +1346,20 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     }
     if (tx_ok && do_progress) {
         report_prog(cb, 92, "Fixing read progress...");
+        int fixed = 0;
         if (sqlite3_exec(db,
                          "UPDATE books_settings SET cpage = npage "
                          "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage;",
                          NULL, NULL, NULL) == SQLITE_OK) {
-            out->progress_fixed = sqlite3_changes(db);
+            fixed += sqlite3_changes(db);
         }
+        if (sqlite3_exec(db,
+                         "UPDATE books_settings SET npage = 100, cpage = 100 "
+                         "WHERE completed = 1 AND IFNULL(npage, 0) <= 0;",
+                         NULL, NULL, NULL) == SQLITE_OK) {
+            fixed += sqlite3_changes(db);
+        }
+        out->progress_fixed = fixed;
     }
     if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
         out->ok = 1;
@@ -1388,4 +1396,161 @@ int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
 {
     return bs_db_fix_run_with_flags(explorer_path, config_path, storage_root,
                                     BS_SYNC_FLAG_ALL, cb, out);
+}
+
+static int download_url_to_file(const char *url, const char *out_path)
+{
+    enum {
+        OPT_WRITEDATA = 10001,
+        OPT_URL = 10002,
+        OPT_WRITEFUNCTION = 20011,
+        OPT_FOLLOWLOCATION = 52,
+        OPT_TIMEOUT = 13,
+        OPT_CONNECTTIMEOUT = 78,
+        OPT_SSL_VERIFYPEER = 64,
+        OPT_SSL_VERIFYHOST = 81
+    };
+
+    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib) return 0;
+
+    typedef void *(*init_fn)(void);
+    typedef int (*setopt_fn)(void *, int, ...);
+    typedef int (*perform_fn)(void *);
+    typedef void (*cleanup_fn)(void *);
+
+    init_fn easy_init = (init_fn)dlsym(lib, "curl_easy_init");
+    setopt_fn easy_setopt = (setopt_fn)dlsym(lib, "curl_easy_setopt");
+    perform_fn easy_perform = (perform_fn)dlsym(lib, "curl_easy_perform");
+    cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
+    if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup) {
+        dlclose(lib);
+        return 0;
+    }
+
+    void *curl = easy_init();
+    if (!curl) {
+        dlclose(lib);
+        return 0;
+    }
+
+    curl_buf buf;
+    memset(&buf, 0, sizeof(buf));
+    easy_setopt(curl, OPT_URL, url);
+    easy_setopt(curl, OPT_FOLLOWLOCATION, 1L);
+    easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
+    easy_setopt(curl, OPT_WRITEDATA, &buf);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
+    easy_setopt(curl, OPT_TIMEOUT, 25L);
+    easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
+    easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+
+    int res = easy_perform(curl);
+    easy_cleanup(curl);
+    dlclose(lib);
+
+    if (res != 0 || buf.overflow || !buf.data || buf.size < 64) {
+        free(buf.data);
+        return 0;
+    }
+
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp) {
+        free(buf.data);
+        return 0;
+    }
+    size_t wr = fwrite(buf.data, 1, buf.size, fp);
+    fclose(fp);
+    free(buf.data);
+    if (wr != buf.size) {
+        unlink(tmp);
+        return 0;
+    }
+    if (rename(tmp, out_path) != 0) {
+        unlink(tmp);
+        return 0;
+    }
+    return 1;
+}
+
+int bs_download_cover_from_redis(const char *config_path,
+                                 const char *fast_hash,
+                                 const char *title,
+                                 const char *out_path,
+                                 char *msg_out, int msg_sz)
+{
+    if (!config_path || !out_path || !*out_path) {
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Invalid path");
+        return -1;
+    }
+
+    char *cfg_json = NULL;
+    size_t cfg_sz = 0;
+    if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Config not found");
+        return -1;
+    }
+
+    sqlite3 *mem = NULL;
+    if (sqlite3_open(":memory:", &mem) != SQLITE_OK) {
+        if (mem) sqlite3_close(mem);
+        free(cfg_json);
+        return -1;
+    }
+
+    char url[512] = "", token[512] = "";
+    if (!parse_config_json(mem, cfg_json, url, token)) {
+        free(cfg_json);
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Invalid Redis config");
+        return -1;
+    }
+    free(cfg_json);
+
+    char *resp = fetch_upstash_hgetall(url, token);
+    if (!resp) {
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Cannot reach Redis");
+        return -1;
+    }
+
+    char cover_url[1024] = "";
+    const char *sql =
+        "SELECT COALESCE(json_extract(value,'$.metadata.cover_image'),'') "
+        "FROM json_each(json_extract(?1,'$.result')) "
+        "WHERE (key + 0) % 2 = 1 "
+        "AND ( "
+        "  (length(?2) > 0 AND lower(IFNULL(COALESCE(json_extract(value,'$.pocketbookFastHash'),json_extract(value,'$.metadata.pocketbookFastHash')),'')) = lower(?2)) "
+        "  OR (length(?3) > 0 AND lower(IFNULL(json_extract(value,'$.metadata.title'),'')) = lower(?3)) "
+        ") "
+        "AND length(IFNULL(json_extract(value,'$.metadata.cover_image'),'')) > 8 "
+        "LIMIT 1;";
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, resp, -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 2, fast_hash ? fast_hash : "", -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 3, title ? title : "", -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *cu = (const char *)sqlite3_column_text(st, 0);
+            if (cu) snprintf(cover_url, sizeof(cover_url), "%s", cu);
+        }
+        sqlite3_finalize(st);
+    }
+    free(resp);
+    sqlite3_close(mem);
+
+    if (strncmp(cover_url, "http", 4) != 0) {
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "No cover_image in Redis");
+        return -1;
+    }
+
+    if (!download_url_to_file(cover_url, out_path)) {
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Download failed");
+        return -1;
+    }
+    if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Cover updated");
+    return 0;
 }

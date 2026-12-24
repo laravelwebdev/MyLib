@@ -465,7 +465,7 @@ static Rect r_picker_prev, r_picker_next, r_picker_close;
 static bool show_cover_menu = false;
 static bool show_coll_popup = false;
 static char g_coll_input[128] = "";
-static Rect r_menu_box, r_menu_fav, r_menu_coll;
+static Rect r_menu_box, r_menu_fav, r_menu_coll, r_menu_dl_cover;
 static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
 static Rect r_coll_rows[8];
 static Rect r_coll_del[8];
@@ -2544,24 +2544,28 @@ static void delete_collection(const std::string &cname) {
 static void draw_cover_action_menu(int W, int dock_y, int idx) {
     bool is_fav = (idx >= 0 && idx < static_cast<int>(all_books.size()) && all_books[idx].favorite != 0);
     int pw = std::min(W - 180, 560);
-    int row_h = 96;
-    int ph = row_h * 2;
+    int row_h = 88;
+    int ph = row_h * 3;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_menu_box = {px, py, pw, ph};
     r_menu_fav = {px, py, pw, row_h};
     r_menu_coll = {px, py + row_h, pw, row_h};
+    r_menu_dl_cover = {px, py + row_h * 2, pw, row_h};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
     DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
 
     DrawLine(px + 32, py + row_h, px + pw - 32, py + row_h, LGRAY);
+    DrawLine(px + 32, py + row_h * 2, px + pw - 32, py + row_h * 2, LGRAY);
     SetFont(f_med, BLACK);
     DrawTextRect(r_menu_fav.x, r_menu_fav.y, r_menu_fav.w, r_menu_fav.h,
                  is_fav ? "Remove from Favorite" : "Add to Favorite", ALIGN_CENTER | VALIGN_MIDDLE);
     DrawTextRect(r_menu_coll.x, r_menu_coll.y, r_menu_coll.w, r_menu_coll.h,
                  "Add to Collection", ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(r_menu_dl_cover.x, r_menu_dl_cover.y, r_menu_dl_cover.w, r_menu_dl_cover.h,
+                 "Download Cover", ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
 static void draw_collection_popup(int W, int dock_y) {
@@ -3680,6 +3684,33 @@ static int main_handler(int type, int par1, int par2) {
                     show_cover_menu = false;
                     show_coll_popup = true;
                     g_coll_input[0] = '\0';
+                    draw_ui();
+                } else if (r_menu_dl_cover.contains(par1, par2)) {
+                    show_cover_menu = false;
+                    if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
+                        BookItem &bk = all_books[selected_book_idx];
+                        if (!bk.fast_hash.empty()) {
+                            char out_p[384];
+                            int sid = (bk.storage_id > 0) ? bk.storage_id : 1;
+                            std::snprintf(out_p, sizeof(out_p),
+                                          "/mnt/ext1/system/cover_chache/hashed/%d%s.png",
+                                          sid, bk.fast_hash.c_str());
+                            char msg[128] = "";
+                            int rc = bs_download_cover_from_redis(
+                                "/mnt/ext1/applications/config/pbdbfixer.json",
+                                bk.fast_hash.c_str(),
+                                bk.title.c_str(),
+                                out_p, msg, sizeof(msg));
+                            if (rc == 0) {
+                                bk.cover_hero = nullptr;
+                                bk.cover_thumb = nullptr;
+                                bk.cover_gal = nullptr;
+                                bk.cover_hero_tried = false;
+                                bk.cover_thumb_tried = false;
+                                bk.cover_gal_tried = false;
+                            }
+                        }
+                    }
                     draw_ui();
                 } else {
                     show_cover_menu = false;

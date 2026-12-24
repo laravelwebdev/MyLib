@@ -33,6 +33,12 @@ int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
                          const char *storage_root, bs_db_fix_progress_cb cb,
                          bs_db_fix_result *out);
 
+int bs_download_cover_from_redis(const char *config_path,
+                                 const char *fast_hash,
+                                 const char *title,
+                                 const char *out_path,
+                                 char *msg_out, int msg_sz);
+
 #ifdef __cplusplus
 }
 #endif
