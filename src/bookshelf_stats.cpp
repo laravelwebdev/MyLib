@@ -3739,10 +3739,10 @@ static int main_handler(int type, int par1, int par2) {
                         BookItem &bk = all_books[selected_book_idx];
                         if (!bk.fast_hash.empty()) {
                             char out_p[384];
-                            int sid = (bk.storage_id > 0) ? bk.storage_id : 1;
+                            // On PocketBook Era, cover_chache/hashed always uses prefix 1 even for cloud-synced books
                             std::snprintf(out_p, sizeof(out_p),
-                                          "/mnt/ext1/system/cover_chache/hashed/%d%s.png",
-                                          sid, bk.fast_hash.c_str());
+                                          "/mnt/ext1/system/cover_chache/hashed/1%s.png",
+                                          bk.fast_hash.c_str());
                             char msg[128] = "";
                             int rc = bs_download_cover_from_redis(
                                 "/mnt/ext1/applications/config/pbdbfixer.json",
