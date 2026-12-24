@@ -7,6 +7,11 @@ extern "C" {
 
 typedef void (*bs_db_fix_progress_cb)(int pct, const char *step);
 
+#define BS_SYNC_FLAG_REDIS    (1 << 0)
+#define BS_SYNC_FLAG_CLEANUP  (1 << 1)
+#define BS_SYNC_FLAG_PROGRESS (1 << 2)
+#define BS_SYNC_FLAG_ALL      (BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_CLEANUP | BS_SYNC_FLAG_PROGRESS)
+
 typedef struct {
     int ok;
     int used_redis;
@@ -16,8 +21,13 @@ typedef struct {
     int genres_synced;
     int books_synced;
     int system_folders_cleaned;
+    int progress_fixed;
     char message[192];
 } bs_db_fix_result;
+
+int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
+                             const char *storage_root, int flags,
+                             bs_db_fix_progress_cb cb, bs_db_fix_result *out);
 
 int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
                          const char *storage_root, bs_db_fix_progress_cb cb,

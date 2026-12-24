@@ -1226,67 +1226,80 @@ static void sync_readstat_with_redis(const char *url, const char *token,
     sqlite3_close(sdb);
 }
 
-int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
-                         const char *storage_root, bs_db_fix_progress_cb cb,
-                         bs_db_fix_result *out)
+int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
+                             const char *storage_root, int flags,
+                             bs_db_fix_progress_cb cb, bs_db_fix_result *out)
 {
     memset(out, 0, sizeof(*out));
     if (!explorer_path || !*explorer_path) {
         set_msg(out, "Library database path is unavailable");
         return -1;
     }
-    if (!config_path || !*config_path) {
-        set_msg(out, "Config pbdbfixer.json path is missing");
+    if (flags == 0) {
+        set_msg(out, "No sync options selected");
         return -1;
     }
 
-    report_prog(cb, 10, "Reading Redis config...");
-    char *cfg_json = NULL;
-    size_t cfg_sz = 0;
-    if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
-        set_msg(out, "Config not found: pbdbfixer.json");
-        return -1;
-    }
+    int do_redis = (flags & BS_SYNC_FLAG_REDIS) != 0;
+    int do_cleanup = (flags & BS_SYNC_FLAG_CLEANUP) != 0;
+    int do_progress = (flags & BS_SYNC_FLAG_PROGRESS) != 0;
 
-    sqlite3 *mem = NULL;
-    if (sqlite3_open(":memory:", &mem) != SQLITE_OK) {
-        sqlite3_close(mem);
-        free(cfg_json);
-        set_msg(out, "Could not initialize JSON parser");
-        return -1;
-    }
-
-    char url[512], token[512];
-    if (!parse_config_json(mem, cfg_json, url, token)) {
-        free(cfg_json);
-        sqlite3_close(mem);
-        set_msg(out, "Invalid UPSTASH_REDIS_URL/TOKEN in config");
-        return -1;
-    }
-    free(cfg_json);
-
-    /* Online-only: fetch directly from Upstash Redis (no offline cache fallback). */
-    report_prog(cb, 25, "Connecting to Upstash Redis...");
-    char *resp = fetch_upstash_hgetall(url, token);
-    if (!resp) {
-        sqlite3_close(mem);
-        set_msg(out, "Online sync failed: cannot reach Redis");
-        return -1;
-    }
-
-    report_prog(cb, 50, "Parsing metadata from Redis...");
+    char url[512] = "";
+    char token[512] = "";
     fixer_book_list books;
     memset(&books, 0, sizeof(books));
-    if (!parse_redis_hgetall_json(mem, resp, &books) || books.count == 0) {
-        free_book_list(&books);
+
+    if (do_redis) {
+        if (!config_path || !*config_path) {
+            set_msg(out, "Config pbdbfixer.json path is missing");
+            return -1;
+        }
+
+        report_prog(cb, 10, "Reading Redis config...");
+        char *cfg_json = NULL;
+        size_t cfg_sz = 0;
+        if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
+            set_msg(out, "Config not found: pbdbfixer.json");
+            return -1;
+        }
+
+        sqlite3 *mem = NULL;
+        if (sqlite3_open(":memory:", &mem) != SQLITE_OK) {
+            sqlite3_close(mem);
+            free(cfg_json);
+            set_msg(out, "Could not initialize JSON parser");
+            return -1;
+        }
+
+        if (!parse_config_json(mem, cfg_json, url, token)) {
+            free(cfg_json);
+            sqlite3_close(mem);
+            set_msg(out, "Invalid UPSTASH_REDIS_URL/TOKEN in config");
+            return -1;
+        }
+        free(cfg_json);
+
+        /* Online-only: fetch directly from Upstash Redis (no offline cache fallback). */
+        report_prog(cb, 25, "Connecting to Upstash Redis...");
+        char *resp = fetch_upstash_hgetall(url, token);
+        if (!resp) {
+            sqlite3_close(mem);
+            set_msg(out, "Online sync failed: cannot reach Redis");
+            return -1;
+        }
+
+        report_prog(cb, 50, "Parsing metadata from Redis...");
+        if (!parse_redis_hgetall_json(mem, resp, &books) || books.count == 0) {
+            free_book_list(&books);
+            free(resp);
+            sqlite3_close(mem);
+            set_msg(out, "Online sync failed: empty/invalid Redis data");
+            return -1;
+        }
         free(resp);
         sqlite3_close(mem);
-        set_msg(out, "Online sync failed: empty/invalid Redis data");
-        return -1;
+        out->used_redis = 1;
     }
-    free(resp);
-    sqlite3_close(mem);
-    out->used_redis = 1;
 
     /* Back up explorer-3.db before modifying it. */
     report_prog(cb, 65, "Backing up explorer-3.db...");
@@ -1319,12 +1332,26 @@ int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
         return -1;
     }
 
-    report_prog(cb, 80, "Syncing metadata & genres...");
-    int tx_ok = sync_json_to_db(db, &books, out);
-    if (tx_ok) {
-        report_prog(cb, 92, "Cleaning ghosts & sorting...");
+    int tx_ok = 1;
+    if (do_redis) {
+        report_prog(cb, 80, "Syncing metadata & genres...");
+        tx_ok = sync_json_to_db(db, &books, out);
+        if (tx_ok) {
+            out->books_synced = sync_sort_fields(db);
+        }
+    }
+    if (tx_ok && do_cleanup) {
+        report_prog(cb, 88, "Cleaning ghost books...");
         out->ghost_books_cleaned = remove_ghost_books(db);
-        out->books_synced = sync_sort_fields(db);
+    }
+    if (tx_ok && do_progress) {
+        report_prog(cb, 92, "Fixing read progress...");
+        if (sqlite3_exec(db,
+                         "UPDATE books_settings SET cpage = npage "
+                         "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage;",
+                         NULL, NULL, NULL) == SQLITE_OK) {
+            out->progress_fixed = sqlite3_changes(db);
+        }
     }
     if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
         out->ok = 1;
@@ -1341,13 +1368,24 @@ int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
     sqlite3_close(db);
     free_book_list(&books);
 
-    out->system_folders_cleaned = clean_system_folders(storage_root);
-    sync_readstat_with_redis(url, token, cb);
+    if (do_cleanup) {
+        out->system_folders_cleaned = clean_system_folders(storage_root);
+    }
+    if (do_redis) {
+        sync_readstat_with_redis(url, token, cb);
+    }
     report_prog(cb, 100, "Sync complete!");
 
     snprintf(out->message, sizeof(out->message),
-             "Updated: %d, Skipped: %d, Ghosts: %d, Genres: %d",
-             out->books_updated, out->books_skipped,
-             out->ghost_books_cleaned, out->genres_synced);
+             "Updated: %d, Ghosts: %d, Progress: %d",
+             out->books_updated, out->ghost_books_cleaned, out->progress_fixed);
     return 0;
+}
+
+int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
+                         const char *storage_root, bs_db_fix_progress_cb cb,
+                         bs_db_fix_result *out)
+{
+    return bs_db_fix_run_with_flags(explorer_path, config_path, storage_root,
+                                    BS_SYNC_FLAG_ALL, cb, out);
 }

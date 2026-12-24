@@ -477,6 +477,10 @@ static int g_sync_pct = 0;
 static std::string g_sync_step;
 static std::string g_sync_msg;
 static bool g_sync_ok = false;
+static bool g_sync_opt_redis = true;
+static bool g_sync_opt_cleanup = true;
+static bool g_sync_opt_progress = true;
+static Rect r_sync_opts[3];
 static Rect r_sync_primary, r_sync_cancel;
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
@@ -3066,34 +3070,54 @@ static void draw_ui() {
     DrawTextRect(W / 2 - 140, py, 280, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 
     if (g_sync_state > 0) {
-        int pw = std::min(W - 180, 760);
-        int ph = (g_sync_state == 2) ? 268 : 304;
+        int pw = std::min(W - 96, 860);
+        int ph = (g_sync_state == 1) ? 430 : ((g_sync_state == 2) ? 268 : 304);
         int px = (W - pw) / 2;
         int py = (dock_y - ph) / 2;
 
-        // Clean, minimalist E-Ink modal (no heavy drop shadow or double borders)
+        // Uniform minimalist E-Ink modal matching COLLECTIONS popup
         FillArea(px, py, pw, ph, WHITE);
         DrawRect(px, py, pw, ph, BLACK);
         DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
 
         SetFont(f_med, BLACK);
-        DrawString(px + 44, py + 34, "Sync with Redis");
-        DrawLine(px + 44, py + 86, px + pw - 44, py + 86, 0xE6E6E6);
+        DrawTextRect(px + 38, py + 20, pw - 140, 48, "SYNC & MAINTENANCE", ALIGN_LEFT | VALIGN_MIDDLE);
+        DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
 
         if (g_sync_state == 1) {
-            SetFont(f_small, DGRAY);
-            DrawTextRect(px + 44, py + 114, pw - 88, 38, "Fetch latest metadata online via Wi-Fi.", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            const char *opt_labels[3] = {
+                "Sync Metadata (Redis)",
+                "Cleanup",
+                "Fix Progress Read"
+            };
+            const char *opt_tags[3] = {"Online", "Local", "Local"};
+            bool opt_vals[3] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress};
+            int row_h = 72;
+            int ry0 = py + 96;
+            for (int i = 0; i < 3; ++i) {
+                r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
+                if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
+                DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
+                std::string row_txt = std::string(opt_vals[i] ? "[v]  " : "[ ]  ") + opt_labels[i];
+                SetFont(f_small, BLACK);
+                DrawTextRect(r_sync_opts[i].x + 16, r_sync_opts[i].y, r_sync_opts[i].w - 130, row_h,
+                             row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+                SetFont(f_tiny, MGRAY);
+                DrawTextRect(r_sync_opts[i].x + r_sync_opts[i].w - 110, r_sync_opts[i].y, 94, row_h,
+                             opt_tags[i], ALIGN_RIGHT | VALIGN_MIDDLE);
+            }
 
-            int bw = 180, bh = 58, by = py + ph - 88;
-            r_sync_cancel = {px + pw - 44 - bw * 2 - 20, by, bw, bh};
-            r_sync_primary = {px + pw - 44 - bw, by, bw, bh};
+            int bw = 160, bh = 58, by = py + ph - 82;
+            r_sync_cancel = {px + pw - 38 - bw * 2 - 18, by, bw, bh};
+            r_sync_primary = {px + pw - 38 - bw, by, bw, bh};
             FillArea(r_sync_cancel.x, by, bw, bh, WHITE);
-            DrawRect(r_sync_cancel.x, by, bw, bh, 0xBBBBBB);
+            DrawRect(r_sync_cancel.x, by, bw, bh, LGRAY);
             SetFont(f_small, BLACK);
             DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
 
-            FillArea(r_sync_primary.x, by, bw, bh, BLACK);
-            SetFont(f_small, WHITE);
+            bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress;
+            FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
+            SetFont(f_small, any_sel ? WHITE : DGRAY);
             DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
         } else if (g_sync_state == 2) {
             SetFont(f_small, DGRAY);
@@ -3883,33 +3907,49 @@ static int main_handler(int type, int par1, int par2) {
         // Online-only Redis Sync popup taps
         if (g_sync_state > 0) {
             if (g_sync_state == 1) {
-                if (r_sync_cancel.contains(par1, par2)) {
+                if (r_sync_opts[0].contains(par1, par2)) {
+                    g_sync_opt_redis = !g_sync_opt_redis;
+                    draw_ui();
+                } else if (r_sync_opts[1].contains(par1, par2)) {
+                    g_sync_opt_cleanup = !g_sync_opt_cleanup;
+                    draw_ui();
+                } else if (r_sync_opts[2].contains(par1, par2)) {
+                    g_sync_opt_progress = !g_sync_opt_progress;
+                    draw_ui();
+                } else if (r_sync_cancel.contains(par1, par2)) {
                     g_sync_state = 0;
                     draw_ui();
                 } else if (r_sync_primary.contains(par1, par2)) {
-                    g_sync_state = 2;
-                    g_sync_pct = 5;
-                    g_sync_step = "Starting online sync...";
-                    draw_ui();
+                    int flags = 0;
+                    if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
+                    if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
+                    if (g_sync_opt_progress) flags |= BS_SYNC_FLAG_PROGRESS;
+                    if (flags != 0) {
+                        g_sync_state = 2;
+                        g_sync_pct = 5;
+                        g_sync_step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
+                        draw_ui();
 
-                    bs_db_fix_result res{};
-                    int rc = bs_db_fix_run_online(
-                        "/mnt/ext1/system/explorer-3/explorer-3.db",
-                        "/mnt/ext1/applications/config/pbdbfixer.json",
-                        "/mnt/ext1",
-                        on_sync_progress,
-                        &res);
-                    g_sync_ok = (rc == 0 && res.ok);
-                    g_sync_msg = res.message;
-                    g_sync_state = 3;
-                    if (g_sync_ok) {
-                        g_detail_synopsis_id = -1;
-                        load_data();
-                        load_betterstats_year(g_stats_year);
-                        load_betterstats_month(g_cal_year, g_cal_month);
-                        update_category_books();
+                        bs_db_fix_result res{};
+                        int rc = bs_db_fix_run_with_flags(
+                            "/mnt/ext1/system/explorer-3/explorer-3.db",
+                            "/mnt/ext1/applications/config/pbdbfixer.json",
+                            "/mnt/ext1",
+                            flags,
+                            on_sync_progress,
+                            &res);
+                        g_sync_ok = (rc == 0 && res.ok);
+                        g_sync_msg = res.message;
+                        g_sync_state = 3;
+                        if (g_sync_ok) {
+                            g_detail_synopsis_id = -1;
+                            load_data();
+                            load_betterstats_year(g_stats_year);
+                            load_betterstats_month(g_cal_year, g_cal_month);
+                            update_category_books();
+                        }
+                        draw_ui();
                     }
-                    draw_ui();
                 }
             } else if (g_sync_state == 3 && r_sync_primary.contains(par1, par2)) {
                 g_sync_state = 0;
