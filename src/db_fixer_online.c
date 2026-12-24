@@ -2,6 +2,14 @@
 
 #include "db_fixer_online.h"
 
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_STDIO
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#include "stb_image.h"
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
 #include "sqlite3.h"
 
 #include <ctype.h>
@@ -1457,15 +1465,31 @@ static int download_url_to_file(const char *url, const char *out_path)
 
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
-    FILE *fp = fopen(tmp, "wb");
-    if (!fp) {
+
+    /* Convert JPEG/non-PNG buffers to a real PNG so stock PocketBook can read it */
+    int is_png = (buf.size >= 8 &&
+                  (unsigned char)buf.data[0] == 0x89 &&
+                  buf.data[1] == 'P' && buf.data[2] == 'N' && buf.data[3] == 'G');
+    int ok = 0;
+    if (!is_png) {
+        int iw = 0, ih = 0, ic = 0;
+        unsigned char *pixels = stbi_load_from_memory(
+            (const unsigned char *)buf.data, (int)buf.size, &iw, &ih, &ic, 1);
+        if (pixels && iw > 0 && ih > 0) {
+            ok = stbi_write_png(tmp, iw, ih, 1, pixels, iw);
+            stbi_image_free(pixels);
+        }
         free(buf.data);
-        return 0;
+    } else {
+        FILE *fp = fopen(tmp, "wb");
+        if (fp) {
+            size_t wr = fwrite(buf.data, 1, buf.size, fp);
+            fclose(fp);
+            ok = (wr == buf.size);
+        }
+        free(buf.data);
     }
-    size_t wr = fwrite(buf.data, 1, buf.size, fp);
-    fclose(fp);
-    free(buf.data);
-    if (wr != buf.size) {
+    if (!ok) {
         unlink(tmp);
         return 0;
     }
