@@ -464,6 +464,10 @@ static Rect r_picker_prev, r_picker_next, r_picker_close;
 // Book detail cover hold menu & Add to Collection popup
 static bool show_cover_menu = false;
 static bool show_coll_popup = false;
+static int g_cover_dl_state = 0; // 0=closed, 1=downloading, 2=done
+static bool g_cover_dl_ok = false;
+static std::string g_cover_dl_msg;
+static Rect r_cover_dl_ok;
 static char g_coll_input[128] = "";
 static Rect r_menu_box, r_menu_fav, r_menu_coll, r_menu_dl_cover;
 static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
@@ -2568,6 +2572,37 @@ static void draw_cover_action_menu(int W, int dock_y, int idx) {
                  "Download Cover", ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
+static void draw_cover_dl_popup(int W, int dock_y) {
+    int pw = std::min(W - 180, 620);
+    int ph = (g_cover_dl_state == 1) ? 180 : 250;
+    int px = (W - pw) / 2;
+    int py = (dock_y - ph) / 2;
+
+    FillArea(px, py, pw, ph, WHITE);
+    DrawRect(px, py, pw, ph, BLACK);
+    DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
+
+    SetFont(f_med, BLACK);
+    DrawTextRect(px + 36, py + 20, pw - 72, 46, "DOWNLOAD COVER", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawLine(px + 36, py + 76, px + pw - 36, py + 76, LGRAY);
+
+    if (g_cover_dl_state == 1) {
+        SetFont(f_small, DGRAY);
+        DrawTextRect(px + 36, py + 96, pw - 72, 48, "Downloading cover from Redis...", ALIGN_CENTER | VALIGN_MIDDLE);
+        r_cover_dl_ok = {0, 0, 0, 0};
+    } else {
+        SetFont(f_small, BLACK);
+        DrawTextRect(px + 36, py + 92, pw - 72, 44, g_cover_dl_ok ? "Success" : "Failed", ALIGN_LEFT | VALIGN_MIDDLE);
+        SetFont(f_tiny, DGRAY);
+        DrawTextRect(px + 36, py + 132, pw - 72, 36, g_cover_dl_msg.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        int bw = 148, bh = 54, by = py + ph - 74;
+        r_cover_dl_ok = {px + pw - 36 - bw, by, bw, bh};
+        FillArea(r_cover_dl_ok.x, by, bw, bh, BLACK);
+        SetFont(f_small, WHITE);
+        DrawTextRect(r_cover_dl_ok.x, by, bw, bh, "OK", ALIGN_CENTER | VALIGN_MIDDLE);
+    }
+}
+
 static void draw_collection_popup(int W, int dock_y) {
     int pw = std::min(W - 96, 860);
     int rows = std::min(8, static_cast<int>(g_collections.size()));
@@ -2896,7 +2931,8 @@ static void draw_ui() {
     if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0) {
         if (show_detail_view) {
             draw_book_detail_view(W, dock_y, dock_h, selected_book_idx);
-            if (show_coll_popup) draw_collection_popup(W, dock_y);
+            if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
+            else if (show_coll_popup) draw_collection_popup(W, dock_y);
             else if (show_cover_menu) draw_cover_action_menu(W, dock_y, selected_book_idx);
             eink_flush(false);
             return;
@@ -3642,6 +3678,14 @@ static int main_handler(int type, int par1, int par2) {
                     break;
                 }
             }
+            if (g_cover_dl_state > 0) {
+                if (g_cover_dl_state == 2 && r_cover_dl_ok.contains(par1, par2)) {
+                    g_cover_dl_state = 0;
+                    draw_ui();
+                }
+                ptr_down_ms = 0;
+                break;
+            }
             if (show_coll_popup) {
                 if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
                     show_coll_popup = false;
@@ -3687,6 +3731,10 @@ static int main_handler(int type, int par1, int par2) {
                     draw_ui();
                 } else if (r_menu_dl_cover.contains(par1, par2)) {
                     show_cover_menu = false;
+                    g_cover_dl_state = 1;
+                    g_cover_dl_ok = false;
+                    g_cover_dl_msg = "";
+                    draw_ui();
                     if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
                         BookItem &bk = all_books[selected_book_idx];
                         if (!bk.fast_hash.empty()) {
@@ -3701,6 +3749,8 @@ static int main_handler(int type, int par1, int par2) {
                                 bk.fast_hash.c_str(),
                                 bk.title.c_str(),
                                 out_p, msg, sizeof(msg));
+                            g_cover_dl_ok = (rc == 0);
+                            g_cover_dl_msg = msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed");
                             if (rc == 0) {
                                 bk.cover_hero = nullptr;
                                 bk.cover_thumb = nullptr;
@@ -3709,8 +3759,15 @@ static int main_handler(int type, int par1, int par2) {
                                 bk.cover_thumb_tried = false;
                                 bk.cover_gal_tried = false;
                             }
+                        } else {
+                            g_cover_dl_ok = false;
+                            g_cover_dl_msg = "Missing book fast_hash";
                         }
+                    } else {
+                        g_cover_dl_ok = false;
+                        g_cover_dl_msg = "No book selected";
                     }
+                    g_cover_dl_state = 2;
                     draw_ui();
                 } else {
                     show_cover_menu = false;
