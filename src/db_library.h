@@ -1,4 +1,4 @@
-﻿static void load_data() {
+static void load_data() {
     long long prev_selected_id = -1;
     if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
         prev_selected_id = all_books[selected_book_idx].id;
@@ -653,6 +653,8 @@ static void toggle_book_collection(int idx, const std::string &cname) {
         if (ce.key == key && ce.count > 0) { ce.count--; break; }
     }
 }
+
+static void update_category_books();
 
 static void delete_collection(const std::string &cname) {
     if (cname.empty()) return;

@@ -1,5 +1,5 @@
-CC       ?= arm-linux-gnueabi-gcc
-CXX      ?= arm-linux-gnueabi-g++
+CC       = arm-linux-gnueabi-gcc
+CXX      = arm-linux-gnueabi-g++
 CFLAGS   ?= -O2 -Wall
 CXXFLAGS ?= -O2 -Wall -std=c++17
 
