@@ -12,10 +12,12 @@
 #include <time.h>
 #include <unistd.h>
 
-#define EXPLORER_DB "/mnt/ext1/system/explorer-3/explorer-3.db"
-#define STATS_DIR   "/mnt/ext1/system/pbreadstats"
-#define STATS_DB    STATS_DIR "/readstat.db"
-#define PIDFILE     "/tmp/mylib-tracker.pid"
+#include "config.h"
+
+#define EXPLORER_DB MYLIB_EXPLORER_DB
+#define STATS_DIR   MYLIB_STATS_DIR
+#define STATS_DB    MYLIB_STATS_DB
+#define PIDFILE     MYLIB_TRACKER_PIDFILE
 #define PROC_ROOT   "/proc"
 
 #define POLL_SECONDS         30

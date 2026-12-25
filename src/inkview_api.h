@@ -1,0 +1,115 @@
+#ifndef MYLIB_INKVIEW_API_H
+#define MYLIB_INKVIEW_API_H
+
+extern "C" {
+typedef struct ifont_s ifont;
+typedef struct ibitmap_s {
+    unsigned short width;
+    unsigned short height;
+    unsigned short depth;
+    unsigned short scanline;
+    unsigned char data[1];
+} ibitmap;
+
+typedef int (*iv_handler)(int type, int par1, int par2);
+
+void InkViewMain(iv_handler h);
+void CloseApp(void);
+int ScreenWidth(void);
+int ScreenHeight(void);
+int PanelHeight(void);
+void SetPanelType(int type);
+void SetPanelSeparatorEnabled(int enabled);
+int DrawPanel(const ibitmap *icon, const char *text, const char *title, int percent);
+int GetBatteryPower(void);
+void ClearScreen(void);
+void FillArea(int x, int y, int w, int h, int color);
+void DrawRect(int x, int y, int w, int h, int color);
+void DrawLine(int x1, int y1, int x2, int y2, int color);
+void DrawCircle(int x, int y, int r, int color);
+ifont *OpenFont(const char *name, int size, int aa);
+void CloseFont(ifont *font);
+void SetFont(const ifont *font, int color);
+int GetThemeInt(const char *name, int def);
+void DrawString(int x, int y, const char *s);
+void DrawTextRect(int x, int y, int w, int h, const char *s, int flags);
+int StringWidth(const char *s);
+void DrawBitmap(int x, int y, const ibitmap *b);
+void DrawBitmapRect(int x, int y, int w, int h, const ibitmap *b, int flags);
+ibitmap *BitmapStretchFill(const ibitmap *src, int w, int h);
+ibitmap *LoadPNGStretch(const char *path, int w, int h, int flag);
+ibitmap *LoadPNGToFormat(const char *path, int format);
+ibitmap *LoadJPEG(const char *path, int flag);
+ibitmap *GetResource(const char *name, const ibitmap *def);
+ibitmap *LoadBitmap(const char *filename);
+ibitmap *GetBookCover(const char *path, int width, int height);
+void FullUpdate(void);
+void SoftUpdate(void);
+void SetHardTimer(const char *name, void (*proc)(void), int ms);
+void ClearTimer(void (*proc)(void));
+void OpenBook(const char *path, const char *parameters, int flags);
+typedef void (*iv_keyboardhandler)(char *text);
+void OpenKeyboard(const char *title, char *buffer, int maxlen, int flags, iv_keyboardhandler hproc);
+
+typedef struct sqlite3 sqlite3;
+typedef struct sqlite3_stmt sqlite3_stmt;
+int sqlite3_open_v2(const char *filename, sqlite3 **ppDb, int flags, const char *zVfs);
+int sqlite3_close(sqlite3 *db);
+int sqlite3_busy_timeout(sqlite3 *db, int ms);
+int sqlite3_prepare_v2(sqlite3 *db, const char *zSql, int nByte, sqlite3_stmt **ppStmt, const char **pzTail);
+int sqlite3_step(sqlite3_stmt *pStmt);
+int sqlite3_finalize(sqlite3_stmt *pStmt);
+long long sqlite3_last_insert_rowid(sqlite3 *db);
+int sqlite3_bind_int(sqlite3_stmt *pStmt, int idx, int val);
+int sqlite3_bind_int64(sqlite3_stmt *pStmt, int idx, long long val);
+int sqlite3_bind_text(sqlite3_stmt *pStmt, int idx, const char *val, int n, void (*destructor)(void *));
+int sqlite3_column_type(sqlite3_stmt *pStmt, int iCol);
+const unsigned char *sqlite3_column_text(sqlite3_stmt *pStmt, int iCol);
+double sqlite3_column_double(sqlite3_stmt *pStmt, int iCol);
+int sqlite3_column_int(sqlite3_stmt *pStmt, int iCol);
+long long sqlite3_column_int64(sqlite3_stmt *pStmt, int iCol);
+}
+
+static constexpr int SQLITE_OPEN_READONLY  = 0x00000001;
+static constexpr int SQLITE_OPEN_READWRITE = 0x00000002;
+static constexpr int SQLITE_ROW  = 100;
+static constexpr int SQLITE_DONE = 101;
+static constexpr int SQLITE_NULL = 5;
+#define SQLITE_TRANSIENT ((void (*)(void *))-1)
+
+static constexpr int KBD_NORMAL = 0;
+
+static constexpr int EVT_INIT        = 21;
+static constexpr int EVT_EXIT        = 22;
+static constexpr int EVT_SHOW        = 23;
+static constexpr int EVT_HIDE        = 24;
+static constexpr int EVT_KEYPRESS    = 26;
+static constexpr int EVT_POINTERUP   = 29;
+static constexpr int EVT_POINTERDOWN = 30;
+static constexpr int EVT_POINTERMOVE = 31;
+static constexpr int EVT_POINTERLONG = 32;
+static constexpr int EVT_REPAINT     = 43;
+
+static constexpr int KEY_PREV  = 0x18;
+static constexpr int KEY_NEXT  = 0x19;
+static constexpr int KEY_BACK  = 0x1b;
+static constexpr int KEY_LEFT  = 0x1c;
+static constexpr int KEY_RIGHT = 0x1d;
+static constexpr int KEY_HOME  = 0x1e;
+
+static constexpr int ALIGN_LEFT    = 1;
+static constexpr int ALIGN_CENTER  = 2;
+static constexpr int ALIGN_RIGHT   = 4;
+static constexpr int VALIGN_MIDDLE = 0x20;
+static constexpr int DOTS          = 0x100;
+static constexpr int IMAGE_BW      = 0;
+
+static constexpr int BLACK    = 0x000000;
+static constexpr int DGRAY    = 0x555555;
+static constexpr int MGRAY    = 0x888888;
+static constexpr int LGRAY    = 0xDCDCDC;
+static constexpr int BG_CARD  = 0xF8F8F8;
+static constexpr int BG_COVER = 0xF2F2F2;
+static constexpr int WHITE    = 0xFFFFFF;
+
+#endif /* MYLIB_INKVIEW_API_H */

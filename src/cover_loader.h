@@ -1,0 +1,150 @@
+#ifndef MYLIB_COVER_LOADER_H
+#define MYLIB_COVER_LOADER_H
+
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <dirent.h>
+#include <string>
+#include <sys/stat.h>
+#include "inkview_api.h"
+
+static inline bool try_dir_prefix(const char *dir, const std::string &key, char *out, size_t out_sz) {
+    if (key.empty()) return false;
+    struct stat st{};
+    static const char *exts[3] = {".png", ".jpg", ".jpeg"};
+    for (const char *ext : exts) {
+        std::snprintf(out, out_sz, "%s/%s%s", dir, key.c_str(), ext);
+        if (stat(out, &st) == 0) return true;
+    }
+    DIR *dp = opendir(dir);
+    if (!dp) return false;
+    struct dirent *ent = nullptr;
+    std::string pref = key + "_";
+    while ((ent = readdir(dp)) != nullptr) {
+        std::string name(ent->d_name);
+        if (name == key || name.rfind(pref, 0) == 0 || name.rfind(key + ".", 0) == 0) {
+            std::snprintf(out, out_sz, "%s/%s", dir, name.c_str());
+            closedir(dp);
+            return true;
+        }
+    }
+    closedir(dp);
+    return false;
+}
+
+static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h) {
+    if (!src || src->width == 0 || src->height == 0 || dst_w <= 0 || dst_h <= 0) return src;
+    if (src->depth != 8) return src;
+    int sw = src->width;
+    int sh = src->height;
+    int sstride = src->scanline > 0 ? src->scanline : sw;
+    if (sw == dst_w && sh == dst_h) return src;
+
+    int crop_x = 0, crop_y = 0, crop_w = sw, crop_h = sh;
+    long long lhs = static_cast<long long>(sw) * dst_h;
+    long long rhs = static_cast<long long>(sh) * dst_w;
+    if (lhs > rhs) {
+        crop_w = static_cast<int>(rhs / dst_h);
+        if (crop_w < 1) crop_w = 1;
+        crop_x = (sw - crop_w) / 2;
+    } else if (lhs < rhs) {
+        crop_h = static_cast<int>(lhs / dst_w);
+        if (crop_h < 1) crop_h = 1;
+        crop_y = (sh - crop_h) / 2;
+    }
+
+    size_t out_bytes = 8 + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) + 16;
+    ibitmap *dst = static_cast<ibitmap *>(std::calloc(1, out_bytes));
+    if (!dst) return src;
+    dst->width = static_cast<unsigned short>(dst_w);
+    dst->height = static_cast<unsigned short>(dst_h);
+    dst->depth = 8;
+    dst->scanline = static_cast<unsigned short>(dst_w);
+
+    const unsigned char *sdata = src->data;
+    unsigned char *ddata = dst->data;
+    for (int dy = 0; dy < dst_h; ++dy) {
+        int sy_fp = crop_y * 256 + (dy * crop_h * 256) / dst_h;
+        int sy0 = sy_fp >> 8;
+        int fy = sy_fp & 255;
+        if (sy0 >= sh) sy0 = sh - 1;
+        int sy1 = (sy0 + 1 < sh) ? sy0 + 1 : sy0;
+        const unsigned char *row0 = sdata + sy0 * sstride;
+        const unsigned char *row1 = sdata + sy1 * sstride;
+        unsigned char *drow = ddata + dy * dst_w;
+        for (int dx = 0; dx < dst_w; ++dx) {
+            int sx_fp = crop_x * 256 + (dx * crop_w * 256) / dst_w;
+            int sx0 = sx_fp >> 8;
+            int fx = sx_fp & 255;
+            if (sx0 >= sw) sx0 = sw - 1;
+            int sx1 = (sx0 + 1 < sw) ? sx0 + 1 : sx0;
+            int top = row0[sx0] * (256 - fx) + row0[sx1] * fx;
+            int bot = row1[sx0] * (256 - fx) + row1[sx1] * fx;
+            drow[dx] = static_cast<unsigned char>((top * (256 - fy) + bot * fy) >> 16);
+        }
+    }
+    std::free(src);
+    return dst;
+}
+
+static inline ibitmap *load_image_file(const char *path, int tw, int th) {
+    std::string lp(path);
+    for (char &c : lp) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    ibitmap *res = nullptr;
+    if (lp.size() >= 4 && lp.substr(lp.size() - 4) == ".PNG") {
+        ibitmap *raw = LoadPNGToFormat(path, 0);
+        res = scale_cover_fill_8bit(raw, tw, th);
+    } else if ((lp.size() >= 4 && lp.substr(lp.size() - 4) == ".JPG") ||
+               (lp.size() >= 5 && lp.substr(lp.size() - 5) == ".JPEG")) {
+        res = LoadJPEG(path, 1);
+    } else {
+        res = LoadBitmap(path);
+    }
+    return res;
+}
+
+static inline ibitmap *find_cached_cover(const std::string &hash, const std::string &rid,
+                                         int storage_id, int tw, int th) {
+    struct stat st{};
+    char path[384];
+    if (!hash.empty()) {
+        int sids[4] = {1, storage_id, 2, 0};
+        for (int sid : sids) {
+            std::snprintf(path, sizeof(path), "/mnt/ext1/system/cover_chache/hashed/%d%s.png", sid, hash.c_str());
+            if (stat(path, &st) == 0) return load_image_file(path, tw, th);
+        }
+        static const char *ctrl_dirs[2] = {
+            "/mnt/ext1/system/cache/controlled/desktop/1",
+            "/mnt/ext1/system/cache/controlled/desktop/2",
+        };
+        const char *pref1 = (tw > 300) ? "_674x1016.png" : "_436x656.png";
+        const char *pref2 = (tw > 300) ? "_436x656.png" : "_674x1016.png";
+        for (const char *d : ctrl_dirs) {
+            std::snprintf(path, sizeof(path), "%s/%s%s", d, hash.c_str(), pref1);
+            if (stat(path, &st) == 0) return load_image_file(path, tw, th);
+            std::snprintf(path, sizeof(path), "%s/%s%s", d, hash.c_str(), pref2);
+            if (stat(path, &st) == 0) return load_image_file(path, tw, th);
+        }
+        static const char *cc_hash_dirs[3] = {
+            "/mnt/ext1/system/cover_chache/hashed",
+            "/mnt/ext1/system/cover_chache",
+            "/mnt/ext1/system/cache/controlled/desktop/1",
+        };
+        for (const char *d : cc_hash_dirs) {
+            if (try_dir_prefix(d, hash, path, sizeof(path))) return load_image_file(path, tw, th);
+        }
+    }
+    if (!rid.empty()) {
+        static const char *cc_rid_dirs[2] = {
+            "/mnt/ext1/system/cover_chache/by_resource_id",
+            "/mnt/ext1/system/cover_chache",
+        };
+        for (const char *d : cc_rid_dirs) {
+            if (try_dir_prefix(d, rid, path, sizeof(path))) return load_image_file(path, tw, th);
+        }
+    }
+    return nullptr;
+}
+
+#endif /* MYLIB_COVER_LOADER_H */
