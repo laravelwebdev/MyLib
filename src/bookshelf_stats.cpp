@@ -970,9 +970,9 @@ static int main_handler(int type, int par1, int par2) {
                             g_cover_dl_ok = (rc == 0);
                             g_cover_dl_msg = msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed");
                             if (rc == 0) {
-                                bk.cover_hero = nullptr;
-                                bk.cover_thumb = nullptr;
-                                bk.cover_gal = nullptr;
+                                if (bk.cover_hero) { std::free(bk.cover_hero); bk.cover_hero = nullptr; }
+                                if (bk.cover_thumb) { std::free(bk.cover_thumb); bk.cover_thumb = nullptr; }
+                                if (bk.cover_gal) { std::free(bk.cover_gal); bk.cover_gal = nullptr; }
                                 bk.cover_hero_tried = false;
                                 bk.cover_thumb_tried = false;
                                 bk.cover_gal_tried = false;
@@ -1356,9 +1356,9 @@ static int main_handler(int type, int par1, int par2) {
                         g_cover_dl_ok = (rc == 0);
                         g_cover_dl_msg = msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed");
                         if (rc == 0) {
-                            bk.cover_hero = nullptr;
-                            bk.cover_thumb = nullptr;
-                            bk.cover_gal = nullptr;
+                            if (bk.cover_hero) { std::free(bk.cover_hero); bk.cover_hero = nullptr; }
+                            if (bk.cover_thumb) { std::free(bk.cover_thumb); bk.cover_thumb = nullptr; }
+                            if (bk.cover_gal) { std::free(bk.cover_gal); bk.cover_gal = nullptr; }
                             bk.cover_hero_tried = false;
                             bk.cover_thumb_tried = false;
                             bk.cover_gal_tried = false;

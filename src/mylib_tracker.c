@@ -20,8 +20,8 @@
 #define PIDFILE     MYLIB_TRACKER_PIDFILE
 #define PROC_ROOT   "/proc"
 
-#define POLL_SECONDS         30
-#define PRESENCE_GAP_SECONDS (4 * POLL_SECONDS)
+#define POLL_SECONDS         60
+#define PRESENCE_GAP_SECONDS 120
 #define SECONDS_PER_PAGE_CAP 300
 #define DEBOUNCE_SECONDS     2
 

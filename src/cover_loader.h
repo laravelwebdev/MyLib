@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <string>
 #include <sys/stat.h>
+#include "config.h"
 #include "inkview_api.h"
 
 static inline bool try_dir_prefix(const char *dir, const std::string &key, char *out, size_t out_sz) {
@@ -111,7 +112,7 @@ static inline ibitmap *find_cached_cover(const std::string &hash, const std::str
     if (!hash.empty()) {
         int sids[4] = {1, storage_id, 2, 0};
         for (int sid : sids) {
-            std::snprintf(path, sizeof(path), "/mnt/ext1/system/cover_chache/hashed/%d%s.png", sid, hash.c_str());
+            std::snprintf(path, sizeof(path), MYLIB_COVER_HASH_DIR "/%d%s.png", sid, hash.c_str());
             if (stat(path, &st) == 0) return load_image_file(path, tw, th);
         }
         static const char *ctrl_dirs[2] = {
@@ -127,7 +128,7 @@ static inline ibitmap *find_cached_cover(const std::string &hash, const std::str
             if (stat(path, &st) == 0) return load_image_file(path, tw, th);
         }
         static const char *cc_hash_dirs[3] = {
-            "/mnt/ext1/system/cover_chache/hashed",
+            MYLIB_COVER_HASH_DIR,
             "/mnt/ext1/system/cover_chache",
             "/mnt/ext1/system/cache/controlled/desktop/1",
         };

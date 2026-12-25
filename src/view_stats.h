@@ -293,14 +293,14 @@ static void draw_calendar_page(int W, int dock_y) {
         }
     }
 
-    // Subtle summary footer below calendar grid
-    int sum_y = gy + rows * ch + 18;
+    // Subtle summary footer below calendar grid (aligned bottom right above page dots)
+    int sum_y = dock_y - 96;
     DrawLine(mx, sum_y, W - mx, sum_y, 0xEAEAEA);
     char sbuf[96];
     std::snprintf(sbuf, sizeof(sbuf), "%d reading day%s  •  %s total",
                   cal_days_read, cal_days_read == 1 ? "" : "s", format_duration(cal_total_secs).c_str());
     SetFont(f_tiny, DGRAY);
-    DrawString(mx, sum_y + 14, sbuf);
+    DrawTextRect(mx, sum_y + 14, W - mx * 2 - 310, 32, sbuf, ALIGN_LEFT | VALIGN_MIDDLE);
     SetFont(f_tiny, MGRAY);
     DrawTextRect(W - mx - 300, sum_y + 14, 300, 32, "Tap a day for details", ALIGN_RIGHT | VALIGN_MIDDLE);
 
@@ -354,7 +354,7 @@ static void draw_year_page(int W, int dock_y) {
         int ry = ry0 + m * row_step;
         r_year_rows[m] = {mx, ry, W - mx * 2, bar_h};
         SetFont(f_small, DGRAY);
-        DrawString(mx, ry + (bar_h - 30) / 2, kMonthShort[m]);
+        DrawTextRect(mx, ry, 92, bar_h, kMonthShort[m], ALIGN_LEFT | VALIGN_MIDDLE);
 
         const auto &books = g_year_books.month_books[m];
         int bar_col = books.empty() ? 0xECECEC : 0xCCCCCC;
@@ -379,8 +379,7 @@ static void draw_year_page(int W, int dock_y) {
             char cntb[16];
             std::snprintf(cntb, sizeof(cntb), "%zu", books.size());
             SetFont(f_small, BLACK);
-            int tw = StringWidth(cntb);
-            DrawString(bar_x + bar_w - 22 - tw, ry + (bar_h - 30) / 2, cntb);
+            DrawTextRect(bar_x + bar_w - 64, ry, 44, bar_h, cntb, ALIGN_RIGHT | VALIGN_MIDDLE);
         }
     }
 
