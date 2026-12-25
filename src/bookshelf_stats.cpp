@@ -491,8 +491,6 @@ static Rect r_sync_primary, r_sync_cancel;
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
 static Rect r_app_slots[16];
-static Rect r_dock_menu[4];
-static Rect r_replace_rows[16];
 
 // Lightweight file signature for live DB auto-refresh
 struct DbSig {
@@ -1445,102 +1443,10 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
     }
 }
 
-struct KnownApp {
-    const char *id;
-    const char *label;
-    const char *path;
-    const char *icon;
-    bool is_apps;
-};
-
-static const KnownApp kKnownApps[] = {
-    {"PB_Library", "Library", "/ebrmain/bin/explorer.app", "desktop_app_library", false},
-    {"PB_AudioBooks", "Audiobooks", "/ebrmain/bin/audio_books.app", "desktop_app_audio_books", false},
-    {"PB_Bookstore", "Store", "/ebrmain/bin/bookstore-2.app", "bookstore", false},
-    {"PB_Notes", "Notes", "/ebrmain/bin/notes.app", "note", false},
-    {"PB_Browser", "Browser", "/ebrmain/bin/webbrowser.sh", "desktop_app_webbrowser", false},
-    {"PB_Settings", "Settings", "/ebrmain/bin/settings.app", "desktop_app_settings", false},
-    {"PB_Dictionary", "Dictionary", "/ebrmain/bin/Dictionary.app", "desktop_app_dictionary", false},
-    {"PB_Gallery", "Gallery", "/ebrmain/bin/mediaexplorer.app", "desktop_app_gallery", false},
-    {"PB_Player", "Music", "/ebrmain/bin/music_player.app", "desktop_app_music_player", false},
-    {"PB_Calendar", "Calendar", "/ebrmain/bin/calendar.app", "desktop_app_calendar", false},
-    {"PB_Calc", "Calculator", "/ebrmain/bin/calc.app", "desktop_app_calc", false},
-    {"PB_Chess", "Chess", "/ebrmain/bin/chess.app", "desktop_app_chess", false},
-    {"PB_Sudoku", "Sudoku", "/ebrmain/bin/sudoku.app", "desktop_app_sudoku", false},
-    {"PB_Klondike", "Klondike", "/ebrmain/bin/kosynka.app", "desktop_app_klondike", false},
-    {"PB_Scribble", "Scribble", "/ebrmain/bin/scribble.app", "desktop_app_scribble", false},
-    {"SYS_Apps", "Apps", "", "desktop_app_apps", true},
-};
-
 static long long now_ms() {
     struct timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<long long>(ts.tv_sec) * 1000LL + ts.tv_nsec / 1000000LL;
-}
-
-static void save_dock_to_apps_json() {
-    // Save only to BookshelfStats' own config so stock desktop/apps.json is never modified
-    std::FILE *fp = std::fopen("/mnt/ext1/system/config/bookshelfstats_dock.json", "w");
-    if (!fp) return;
-    std::fprintf(fp, "{\n    \"applications\": [\n");
-    for (size_t i = 0; i < dock_items.size(); ++i) {
-        std::fprintf(fp, "        {\"id\":\"%s\"}%s\n",
-                     dock_items[i].id.c_str(),
-                     (i + 1 < dock_items.size()) ? "," : "");
-    }
-    std::fprintf(fp, "    ]\n}\n");
-    std::fclose(fp);
-}
-
-static void load_dock_from_apps_json() {
-    dock_items.clear();
-    auto add_id = [&](const std::string &id) {
-        if (dock_items.size() >= 5) return;
-        for (const auto &k : kKnownApps) {
-            if (id == k.id) {
-                DockItem d;
-                d.id = k.id;
-                d.label = k.label;
-                d.path = k.path;
-                d.icon = GetResource(k.icon, nullptr);
-                d.is_apps = k.is_apps;
-                dock_items.push_back(std::move(d));
-                return;
-            }
-        }
-    };
-
-    std::FILE *fp = std::fopen("/mnt/ext1/system/config/bookshelfstats_dock.json", "r");
-    if (!fp) {
-        fp = std::fopen("/mnt/ext1/system/config/desktop/apps.json", "r");
-    }
-    if (fp) {
-        char buf[4096];
-        size_t n = std::fread(buf, 1, sizeof(buf) - 1, fp);
-        std::fclose(fp);
-        buf[n] = '\0';
-        std::string txt(buf);
-        size_t pos = 0;
-        while ((pos = txt.find("\"id\"", pos)) != std::string::npos) {
-            size_t colon = txt.find(':', pos + 4);
-            size_t q1 = (colon != std::string::npos) ? txt.find('"', colon + 1) : std::string::npos;
-            size_t q2 = (q1 != std::string::npos) ? txt.find('"', q1 + 1) : std::string::npos;
-            if (q1 != std::string::npos && q2 != std::string::npos) {
-                add_id(txt.substr(q1 + 1, q2 - q1 - 1));
-                pos = q2 + 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    if (dock_items.empty()) {
-        add_id("PB_Library");
-        add_id("PB_AudioBooks");
-        add_id("PB_Bookstore");
-        add_id("PB_Notes");
-        add_id("SYS_Apps");
-    }
 }
 
 static void draw_chevron_left(int cx, int cy, int s, int color) {
@@ -1564,22 +1470,6 @@ static void draw_dotted_rect(int x, int y, int w, int h, int color) {
     for (int py = y; py < y + h; py += 8) {
         DrawLine(x, py, x, std::min(py + 3, y + h), color);
         DrawLine(x + w - 1, py, x + w - 1, std::min(py + 3, y + h), color);
-    }
-}
-
-static void draw_circle_x(int cx, int cy, int r, int color) {
-    DrawCircle(cx, cy, r, color);
-    DrawCircle(cx, cy, r - 3, WHITE);
-    int d = r / 2 - 1;
-    DrawLine(cx - d, cy - d, cx + d, cy + d, color);
-    DrawLine(cx - d, cy + d, cx + d, cy - d, color);
-    DrawLine(cx - d + 1, cy - d, cx + d + 1, cy + d, color);
-    DrawLine(cx - d + 1, cy + d, cx + d + 1, cy - d, color);
-}
-
-static void draw_triangle_right(int cx, int cy, int s, int color) {
-    for (int i = 0; i <= s; ++i) {
-        DrawLine(cx - s / 2 + i, cy - (s - i), cx - s / 2 + i, cy + (s - i), color);
     }
 }
 
@@ -1623,10 +1513,6 @@ static ibitmap *get_mini_cover_ref(const BsBookRef &ref, int tw, int th) {
     }
     g_mini_covers[key] = bmp;
     return bmp;
-}
-
-static void draw_dock(int, int, int) {
-    // Bottom dock removed per user request for a cleaner full-screen layout
 }
 
 static std::string fmt_hm_bs(long long secs) {
@@ -2934,8 +2820,6 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
         SetFont(f_tiny, MGRAY);
         DrawTextRect(mx, dock_y - 46, W - mx * 2, 34, meta.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     }
-
-    draw_dock(W, dock_y, dock_h);
 }
 
 static void draw_ui() {
@@ -2955,7 +2839,7 @@ static void draw_ui() {
     int dock_h = 0;
     int dock_y = UH - 16;
 
-    if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0) {
+    if (!show_gallery_view) {
         if (show_detail_view) {
             draw_book_detail_view(W, dock_y, dock_h, selected_book_idx);
             if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
@@ -2971,19 +2855,16 @@ static void draw_ui() {
         }
         if (g_page == 2) {
             draw_streak_page(W, dock_y);
-            draw_dock(W, dock_y, dock_h);
             eink_flush(false);
             return;
         }
         if (g_page == 3) {
             draw_calendar_page(W, dock_y);
-            draw_dock(W, dock_y, dock_h);
             eink_flush(false);
             return;
         }
         if (g_page == 4) {
             draw_year_page(W, dock_y);
-            draw_dock(W, dock_y, dock_h);
             eink_flush(false);
             return;
         }
@@ -3004,12 +2885,12 @@ static void draw_ui() {
             int ax = 56 + col * cell_w;
             int ay = 130 + row * cell_h;
             r_app_slots[i] = {ax, ay, cell_w, cell_h};
-            ibitmap *ic = GetResource(kKnownApps[i].icon, nullptr);
+            ibitmap *ic = nullptr;
             if (ic) {
                 DrawBitmap(ax + (cell_w - ic->width) / 2, ay + 24, ic);
             }
             SetFont(f_small, BLACK);
-            DrawTextRect(ax + 8, ay + 146, cell_w - 16, 44, kKnownApps[i].label, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+            DrawTextRect(ax + 8, ay + 146, cell_w - 16, 44, "", ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
         }
         FullUpdate();
         return;
@@ -3226,9 +3107,6 @@ static void draw_ui() {
         }
     }
 
-    // Bottom Dock (removed)
-    draw_dock(W, dock_y, dock_h);
-
     if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
     else if (show_coll_popup) draw_collection_popup(W, dock_y);
     else if (show_cover_menu) draw_cover_action_menu(W, dock_y, selected_book_idx);
@@ -3344,103 +3222,6 @@ static void draw_ui() {
         DrawTextRect(px + pw / 2 - 120, ftr_y + 10, 240, ftr_h - 20, pb, ALIGN_CENTER | VALIGN_MIDDLE);
     }
 
-    if (edit_dock_slot >= 0) {
-        // Highlight selected dock item with dotted outline (matching stock PocketBook)
-        const Rect &sel = r_dock[edit_dock_slot];
-        draw_dotted_rect(sel.x, sel.y, sel.w, sel.h, DGRAY);
-
-        int pw = 700, rh = 112, ph = rh * 4;
-        int arrow_cx = sel.x + sel.w / 2;
-        int px = std::max(28, std::min(W - pw - 28, arrow_cx - pw / 2));
-        int py = dock_y - ph - 20;
-
-        FillArea(px, py, pw, ph, WHITE);
-        static ibitmap *ic_rep = GetResource("desktop_menu_replace_app", nullptr);
-        static ibitmap *ic_left = GetResource("desktop_menu_move_left", nullptr);
-        static ibitmap *ic_right = GetResource("desktop_menu_move_right", nullptr);
-        const char *opts[4] = {
-            "Replace application",
-            "Move Left",
-            "Move Right",
-            "Remove from Home Screen",
-        };
-        ibitmap *icons[4] = {ic_rep, ic_left, ic_right, nullptr};
-        for (int i = 0; i < 4; ++i) {
-            int oy = py + i * rh;
-            r_dock_menu[i] = {px, oy, pw, rh};
-            if (i > 0) DrawLine(px + 28, oy, px + pw - 28, oy, LGRAY);
-            if (icons[i]) {
-                DrawBitmap(px + 20, oy + (rh - icons[i]->height) / 2, icons[i]);
-            } else {
-                draw_circle_x(px + 66, oy + rh / 2, 24, show_replace_list ? MGRAY : BLACK);
-            }
-            SetFont(f_med, (show_replace_list && i > 0) ? MGRAY : BLACK);
-            DrawString(px + 132, oy + (rh - 34) / 2, opts[i]);
-            if (i == 0) {
-                draw_triangle_right(px + pw - 42, oy + rh / 2, 9, BLACK);
-            }
-        }
-        // Draw thick 4px black border AFTER icons so nothing overwrites the border
-        for (int b = 0; b < 4; ++b) {
-            DrawRect(px + b, py + b, pw - b * 2, ph - b * 2, BLACK);
-        }
-        // Downward pointer triangle anchored to selected dock slot
-        int ty = py + ph;
-        for (int row = 0; row < 18; ++row) {
-            int half = 18 - row;
-            DrawLine(arrow_cx - half, ty + row - 4, arrow_cx + half, ty + row - 4, BLACK);
-        }
-        for (int row = 0; row < 13; ++row) {
-            int half = 13 - row;
-            DrawLine(arrow_cx - half, ty + row - 4, arrow_cx + half, ty + row - 4, WHITE);
-        }
-
-        if (show_replace_list) {
-            // Side-by-side Replace application popup, always clamped inside [24, W-24]
-            int rpw = 540, rrh = 98;
-            int vis = 12;
-            int rph = rrh * vis;
-            bool place_left = (edit_dock_slot >= 2);
-            int rpx = place_left ? 24 : (W - rpw - 24);
-            int rpy = std::max(24, UH - rph - 36);
-            int ptr_y = py + rh / 2;
-
-            FillArea(rpx, rpy, rpw, rph, WHITE);
-            for (int i = 0; i < 16; ++i) {
-                if (i >= vis) {
-                    r_replace_rows[i] = {0, 0, 0, 0};
-                    continue;
-                }
-                int ry = rpy + i * rrh;
-                r_replace_rows[i] = {rpx, ry, rpw, rrh};
-                if (i > 0) DrawLine(rpx + 24, ry, rpx + rpw - 24, ry, LGRAY);
-                ibitmap *aic = GetResource(kKnownApps[i].icon, nullptr);
-                if (aic) {
-                    DrawBitmap(rpx + 20, ry + (rrh - aic->height) / 2, aic);
-                }
-                SetFont(f_med, BLACK);
-                DrawString(rpx + 132, ry + (rrh - 34) / 2, kKnownApps[i].label);
-            }
-            // Right-edge scrollbar indicator
-            FillArea(rpx + rpw - 16, rpy + 14, 6, rph * vis / 16, BLACK);
-            // Thick 4px black border
-            for (int b = 0; b < 4; ++b) {
-                DrawRect(rpx + b, rpy + b, rpw - b * 2, rph - b * 2, BLACK);
-            }
-            // Horizontal pointer triangle toward "Replace application" row
-            int ax = place_left ? (rpx + rpw - 4) : rpx;
-            int dir = place_left ? 1 : -1;
-            for (int col = 0; col < 16; ++col) {
-                int half = 16 - col;
-                DrawLine(ax + dir * col, ptr_y - half, ax + dir * col, ptr_y + half, BLACK);
-            }
-            for (int col = 0; col < 11; ++col) {
-                int half = 11 - col;
-                DrawLine(ax + dir * col, ptr_y - half, ax + dir * col, ptr_y + half, WHITE);
-            }
-        }
-    }
-
     eink_flush(false);
 }
 
@@ -3448,7 +3229,7 @@ static bool g_app_visible = true;
 
 static void db_watch_timer() {
     if (!g_app_visible) return;
-    if (edit_dock_slot < 0 && g_sync_state == 0 && !show_cat_picker && check_db_changed()) {
+    if (g_sync_state == 0 && !show_cat_picker && check_db_changed()) {
         load_data();
         load_betterstats_year(g_stats_year);
         load_betterstats_month(g_cal_year, g_cal_month);
@@ -3530,8 +3311,6 @@ static int main_handler(int type, int par1, int par2) {
         f_small = OpenFont("LiberationSans", 34, 1);
         f_tiny = OpenFont("LiberationSans", 29, 1);
         f_label = OpenFont("LiberationSans-Bold", 27, 1);
-
-        load_dock_from_apps_json();
 
         std::srand(static_cast<unsigned int>(std::time(nullptr)) ^ static_cast<unsigned int>(getpid()));
         g_quote_idx = std::rand() % kNumQuotes;
@@ -3633,7 +3412,7 @@ static int main_handler(int type, int par1, int par2) {
         ptr_last_y = par2;
         break;
     case EVT_POINTERLONG:
-        if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0) {
+        if (!show_gallery_view) {
             for (int i = 0; i < static_cast<int>(dock_items.size()) && i < 5; ++i) {
                 if (r_dock[i].contains(par1, par2)) {
                     edit_dock_slot = i;
@@ -3652,7 +3431,7 @@ static int main_handler(int type, int par1, int par2) {
             break;
         }
         // Horizontal swipe navigation between Home (0), Overview (1), Streak (2), Calendar (3), Year (4)
-        if (!show_apps_view && !show_gallery_view && !show_detail_view && !show_cat_picker && g_sync_state == 0 && edit_dock_slot < 0 &&
+        if (!show_gallery_view && !show_detail_view && !show_cat_picker && g_sync_state == 0 &&
             g_cal_popup_day == 0 && g_year_popup_month == 0) {
             int end_x = par1;
             int end_y = par2;
@@ -3689,7 +3468,7 @@ static int main_handler(int type, int par1, int par2) {
                 break;
             }
         }
-        if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0 && show_detail_view) {
+        if (!show_gallery_view && show_detail_view) {
             // Vertical swipe or tap inside DESCRIPTION to scroll long synopses
             if (g_desc_max_scroll > 0) {
                 int end_y = (par2 == ptr_down_y && ptr_last_y != ptr_down_y) ? ptr_last_y : par2;
@@ -3869,7 +3648,7 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
-        if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0 && g_page != 0) {
+        if (!show_gallery_view && g_page != 0) {
             // Handle Calendar / Year popup (swipe/scroll or close)
             if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
                 int end_x = (par1 == ptr_down_x && ptr_last_x != ptr_down_x) ? ptr_last_x : par1;
@@ -3950,49 +3729,6 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
-        if (edit_dock_slot >= 0) {
-            if (show_replace_list) {
-                for (int i = 0; i < 16; ++i) {
-                    if (r_replace_rows[i].contains(par1, par2)) {
-                        DockItem &d = dock_items[edit_dock_slot];
-                        d.id = kKnownApps[i].id;
-                        d.label = kKnownApps[i].label;
-                        d.path = kKnownApps[i].path;
-                        d.icon = GetResource(kKnownApps[i].icon, nullptr);
-                        d.is_apps = kKnownApps[i].is_apps;
-                        save_dock_to_apps_json();
-                        break;
-                    }
-                }
-                show_replace_list = false;
-                edit_dock_slot = -1;
-                draw_ui();
-                break;
-            }
-            if (r_dock_menu[0].contains(par1, par2)) {
-                show_replace_list = true;
-                draw_ui();
-            } else if (r_dock_menu[1].contains(par1, par2) && edit_dock_slot > 0) {
-                std::swap(dock_items[edit_dock_slot], dock_items[edit_dock_slot - 1]);
-                save_dock_to_apps_json();
-                edit_dock_slot = -1;
-                draw_ui();
-            } else if (r_dock_menu[2].contains(par1, par2) && edit_dock_slot + 1 < static_cast<int>(dock_items.size())) {
-                std::swap(dock_items[edit_dock_slot], dock_items[edit_dock_slot + 1]);
-                save_dock_to_apps_json();
-                edit_dock_slot = -1;
-                draw_ui();
-            } else if (r_dock_menu[3].contains(par1, par2) && dock_items.size() > 1) {
-                dock_items.erase(dock_items.begin() + edit_dock_slot);
-                save_dock_to_apps_json();
-                edit_dock_slot = -1;
-                draw_ui();
-            } else {
-                edit_dock_slot = -1;
-                draw_ui();
-            }
-            break;
-        }
         if (show_apps_view) {
             if (r_view_close.contains(par1, par2)) {
                 show_apps_view = false;
@@ -4001,7 +3737,6 @@ static int main_handler(int type, int par1, int par2) {
                 for (int i = 0; i < 15; ++i) {
                     if (r_app_slots[i].contains(par1, par2)) {
                         show_apps_view = false;
-                        launch_external(kKnownApps[i].path);
                         break;
                     }
                 }
