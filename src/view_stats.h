@@ -1,4 +1,4 @@
-﻿static void draw_books_popup(int W, int dock_y, const char *title,
+static void draw_books_popup(int W, int dock_y, const char *title,
                              const std::vector<BsBookRef> &books, bool show_duration) {
     int pw = std::min(W - 112, 980);
     int cw = 180, ch = 270, cgap = 32;
@@ -20,10 +20,7 @@
     r_popup_prev = {0, 0, 0, 0};
     r_popup_next = {0, 0, 0, 0};
 
-    FillArea(px, py, pw, ph, WHITE);
-    DrawRect(px, py, pw, ph, BLACK);
-    DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
-    DrawRect(px + 2, py + 2, pw - 4, ph - 4, BLACK);
+    draw_modal_frame(px, py, pw, ph);
 
     // Clean header matching exact better-stats popup: "19. DECEMBER  Ã‚Â·  2 MIN"   X
     SetFont(f_med, BLACK);

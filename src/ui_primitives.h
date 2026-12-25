@@ -2,6 +2,7 @@
 #define MYLIB_UI_PRIMITIVES_H
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include "inkview_api.h"
 
@@ -76,6 +77,28 @@ static inline void draw_chevron_right(int cx, int cy, int s, int color) {
     DrawLine(cx + s / 2, cy, cx - s / 2, cy + s, color);
     DrawLine(cx - s / 2 - 1, cy - s, cx + s / 2 - 1, cy, color);
     DrawLine(cx + s / 2 - 1, cy, cx - s / 2 - 1, cy + s, color);
+}
+
+static inline void draw_modal_frame(int x, int y, int w, int h) {
+    FillArea(x, y, w, h, WHITE);
+    DrawRect(x, y, w, h, BLACK);
+    DrawRect(x + 1, y + 1, w - 2, h - 2, BLACK);
+}
+
+static inline void draw_pagination_footer(int x, int y, int w, int h,
+                                          int cur_page, int total_pages,
+                                          const ifont *font) {
+    DrawLine(x, y, x + w, y, LGRAY);
+    int c_prev = (cur_page > 0) ? BLACK : MGRAY;
+    int c_next = (cur_page + 1 < total_pages) ? BLACK : MGRAY;
+    SetFont(font, c_prev);
+    DrawTextRect(x + 8, y + 6, 152, h - 12, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
+    SetFont(font, c_next);
+    DrawTextRect(x + w - 160, y + 6, 152, h - 12, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
+    char pbuf[48];
+    std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", cur_page + 1, total_pages);
+    SetFont(font, BLACK);
+    DrawTextRect(x + w / 2 - 120, y + 6, 240, h - 12, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
 #endif /* MYLIB_UI_PRIMITIVES_H */

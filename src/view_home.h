@@ -1,4 +1,4 @@
-﻿static void draw_ui() {
+static void draw_ui() {
     ClearScreen();
     int W = ScreenWidth();
     int H = ScreenHeight();
@@ -138,7 +138,9 @@
     DrawTextRect(search_x, hdr_y + 4, search_w, 48, has_search ? "Clear" : "Search", ALIGN_CENTER | VALIGN_MIDDLE);
 
     draw_chevron_left(r_cat_prev.x + r_cat_prev.w / 2, hdr_y + 28, 10, BLACK);
-    std::string cat_label = upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
+    std::string cat_label = has_search
+        ? ("SEARCH: " + upper_str(g_search_query))
+        : upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
     int cat_w = r_cat_next.x - (mx + 84);
     r_cat_label_btn = {mx + 44, hdr_y, cat_w + 40, 56};
     SetFont(f_hdr, BLACK);
@@ -172,14 +174,21 @@
     if (gallery_page >= total_pages) gallery_page = total_pages - 1;
     int start = gallery_page * 12;
 
-    for (int i = 0; i < 12; ++i) {
-        int col = i % cols, row = i / cols;
-        int bx = gx0 + col * (gw + gx_gap);
-        int by = gy0 + row * (gh + row_gap);
-        r_gal_slots[i] = {bx, by, gw, gh};
-        if (start + i < total_items) {
-            BookItem &b = all_books[cat_book_indices[start + i]];
-            draw_cover(bx, by, gw, gh, b, 2);
+    if (total_items == 0) {
+        SetFont(f_med, MGRAY);
+        DrawTextRect(mx, gy0 + 260, W - mx * 2, 64,
+                     has_search ? "No books match your search." : "No books in this category.",
+                     ALIGN_CENTER | VALIGN_MIDDLE);
+    } else {
+        for (int i = 0; i < 12; ++i) {
+            int col = i % cols, row = i / cols;
+            int bx = gx0 + col * (gw + gx_gap);
+            int by = gy0 + row * (gh + row_gap);
+            r_gal_slots[i] = {bx, by, gw, gh};
+            if (start + i < total_items) {
+                BookItem &b = all_books[cat_book_indices[start + i]];
+                draw_cover(bx, by, gw, gh, b, 2);
+            }
         }
     }
 
@@ -290,8 +299,7 @@
         int py = (dock_y - ph) / 2;
         r_picker_close = {px + pw - 96, py + 12, 84, 72};
 
-        FillArea(px, py, pw, ph, WHITE);
-        for (int b = 0; b < 4; ++b) DrawRect(px + b, py + b, pw - b * 2, ph - b * 2, BLACK);
+        draw_modal_frame(px, py, pw, ph);
 
         SetFont(f_title, BLACK);
         DrawTextRect(px + 38, py + 24, pw - 150, 52, "FILTER & BROWSE", ALIGN_LEFT | VALIGN_MIDDLE);
