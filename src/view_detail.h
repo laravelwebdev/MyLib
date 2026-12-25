@@ -1,4 +1,4 @@
-﻿static void draw_cover_action_menu(int W, int dock_y, int idx) {
+static void draw_cover_action_menu(int W, int dock_y, int idx) {
     bool is_fav = (idx >= 0 && idx < static_cast<int>(all_books.size()) && all_books[idx].favorite != 0);
     int pw = std::min(W - 180, 560);
     int row_h = 88;
@@ -158,15 +158,15 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     SetFont(f_label, DGRAY);
     DrawTextRect(sx + 32, sy + 14, sw - 200, 48, "BOOK STATS", ALIGN_LEFT | VALIGN_MIDDLE);
 
-    // Standard outlined rectangular button matching the app style: STATS >
-    int sb_w = 124, sb_h = 42;
+    // Rounded badge button matching Search & book count style: More
+    int sb_w = 124, sb_h = 44;
     int sb_x = sx + sw - 32 - sb_w;
     int sb_y = sy + 16;
     r_detail_stats_btn = {sb_x - 8, sb_y - 8, sb_w + 16, sb_h + 16};
-    FillArea(sb_x, sb_y, sb_w, sb_h, WHITE);
-    DrawRect(sb_x, sb_y, sb_w, sb_h, BLACK);
-    SetFont(f_tiny, BLACK);
-    DrawTextRect(sb_x, sb_y, sb_w, sb_h, "STATS >", ALIGN_CENTER | VALIGN_MIDDLE);
+    fill_round_rect(sb_x, sb_y, sb_w, sb_h, 8, WHITE);
+    DrawRect(sb_x, sb_y, sb_w, sb_h, MGRAY);
+    SetFont(f_tiny, DGRAY);
+    DrawTextRect(sb_x, sb_y, sb_w, sb_h, "More", ALIGN_CENTER | VALIGN_MIDDLE);
 
     DrawLine(sx + 32, sy + 72, sx + sw - 32, sy + 72, LGRAY);
 
@@ -225,7 +225,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
             std::tm *lt = std::localtime(&ot);
             if (lt) {
                 char lrb[48];
-                std::snprintf(lrb, sizeof(lrb), "  Ã¢â‚¬Â¢  Last read %s %d", kMonthShort[lt->tm_mon], lt->tm_mday);
+                std::snprintf(lrb, sizeof(lrb), "  •  Last read %s %d", kMonthShort[lt->tm_mon], lt->tm_mday);
                 sub += lrb;
             }
         }
@@ -240,7 +240,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     int kpi_y = div1_y + 30;
     int col_w = (sw - 64) / 3;
 
-    std::string time_left_str = "Ã¢â‚¬â€";
+    std::string time_left_str = "—";
     if (b_done || (b_npage > 0 && b_left == 0)) {
         time_left_str = "Done";
     } else if (b_left > 0 && b_ppm > 0.05) {
@@ -285,7 +285,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     char read_buf[24], left_buf[24];
     std::snprintf(read_buf, sizeof(read_buf), "%d", b_cpage);
     if (b_npage > 0) std::snprintf(left_buf, sizeof(left_buf), "%d", b_left);
-    else std::snprintf(left_buf, sizeof(left_buf), "Ã¢â‚¬â€");
+    else std::snprintf(left_buf, sizeof(left_buf), "—");
 
     int col1_x = sx + 32 + col_w;
     int col2_x = sx + 32 + col_w * 2;
@@ -304,7 +304,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     {
         const BookQuote &q = kBookQuotes[g_quote_idx % kNumQuotes];
         std::string qt = std::string("\"") + q.text + "\"";
-        std::string qa = std::string("Ã¢â‚¬â€ ") + q.author;
+        std::string qa = std::string("— ") + q.author;
         SetFont(f_small, BLACK);
         DrawTextRect(mx + 24, q_top + 16, W - mx * 2 - 48, 40, qt.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
         SetFont(f_tiny, MGRAY);
@@ -357,10 +357,10 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
         if (!hb.series.empty()) {
             meta += "Series: " + hb.series;
             if (hb.num_in_series > 0) meta += " #" + std::to_string(hb.num_in_series);
-            meta += "   Ã¢â‚¬Â¢   ";
+            meta += "   •   ";
         }
         if (!hb.genre.empty()) {
-            meta += "Genre: " + hb.genre + "   Ã¢â‚¬Â¢   ";
+            meta += "Genre: " + hb.genre + "   •   ";
         }
         meta += hb.ext;
         SetFont(f_tiny, MGRAY);

@@ -22,7 +22,7 @@ static void draw_books_popup(int W, int dock_y, const char *title,
 
     draw_modal_frame(px, py, pw, ph);
 
-    // Clean header matching exact better-stats popup: "19. DECEMBER  Ã‚Â·  2 MIN"   X
+    // Clean header matching exact better-stats popup: "19. DECEMBER  ·  2 MIN"   X
     SetFont(f_med, BLACK);
     DrawTextRect(px + 38, py + 22, pw - 130, 52, title, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     SetFont(f_title, BLACK);
@@ -297,7 +297,7 @@ static void draw_calendar_page(int W, int dock_y) {
     int sum_y = gy + rows * ch + 18;
     DrawLine(mx, sum_y, W - mx, sum_y, 0xEAEAEA);
     char sbuf[96];
-    std::snprintf(sbuf, sizeof(sbuf), "%d reading day%s  Ã¢â‚¬Â¢  %s total",
+    std::snprintf(sbuf, sizeof(sbuf), "%d reading day%s  •  %s total",
                   cal_days_read, cal_days_read == 1 ? "" : "s", format_duration(cal_total_secs).c_str());
     SetFont(f_tiny, DGRAY);
     DrawString(mx, sum_y + 14, sbuf);
@@ -313,7 +313,7 @@ static void draw_calendar_page(int W, int dock_y) {
             for (const auto &b : books) total_s += b.seconds;
             std::string tot_up = upper_str(fmt_hm_bs(total_s));
             char tbuf[96];
-            std::snprintf(tbuf, sizeof(tbuf), "%d. %s  Ã‚Â·  %s",
+            std::snprintf(tbuf, sizeof(tbuf), "%d. %s  ·  %s",
                           g_cal_popup_day, kMonthUpper[g_cal_stats.month - 1], tot_up.c_str());
             draw_books_popup(W, dock_y, tbuf, books, true);
         }
@@ -390,7 +390,7 @@ static void draw_year_page(int W, int dock_y) {
         const auto &books = g_year_books.month_books[g_year_popup_month - 1];
         if (!books.empty()) {
             char tbuf[96];
-            std::snprintf(tbuf, sizeof(tbuf), "%s %d  Ã‚Â·  %zu %s",
+            std::snprintf(tbuf, sizeof(tbuf), "%s %d  ·  %zu %s",
                           kMonthUpper[g_year_popup_month - 1], g_year_books.year,
                           books.size(), books.size() == 1 ? "BOOK" : "BOOKS");
             draw_books_popup(W, dock_y, tbuf, books, false);

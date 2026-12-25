@@ -165,7 +165,7 @@ static void draw_ui() {
 
     DrawLine(mx, 90, W - mx, 90, LGRAY);
 
-    // 4x3 Book Cover Grid Ã¢â‚¬â€ pure covers without titles underneath (Opsi 1, exact 2:3 ratio)
+    // 4x3 Book Cover Grid — pure covers without titles underneath (Opsi 1, exact 2:3 ratio)
     int cols = 4;
     int gw = 248, gh = 372, row_gap = 38;
     int gx_gap = (W - mx * 2 - cols * gw) / (cols - 1);
