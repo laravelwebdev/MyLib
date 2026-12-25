@@ -469,6 +469,8 @@ static bool g_cover_dl_ok = false;
 static std::string g_cover_dl_msg;
 static Rect r_cover_dl_ok;
 static char g_coll_input[128] = "";
+static char g_search_query[128] = "";
+static Rect r_search_btn;
 static Rect r_menu_box, r_menu_fav, r_menu_coll, r_menu_dl_cover;
 static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
 static Rect r_coll_rows[8];
@@ -1355,6 +1357,20 @@ static void update_category_books() {
         });
     }
     if (shelf_offset >= static_cast<int>(cat_book_indices.size())) shelf_offset = 0;
+    if (g_search_query[0] != '\0') {
+        std::string q = upper_str(g_search_query);
+        std::vector<int> filtered;
+        filtered.reserve(cat_book_indices.size());
+        for (int bi : cat_book_indices) {
+            const BookItem &bk = all_books[bi];
+            if (upper_str(bk.title).find(q) != std::string::npos ||
+                upper_str(bk.author).find(q) != std::string::npos) {
+                filtered.push_back(bi);
+            }
+        }
+        cat_book_indices.swap(filtered);
+        if (shelf_offset >= static_cast<int>(cat_book_indices.size())) shelf_offset = 0;
+    }
 }
 
 static std::string clean_title(const std::string &s) {
@@ -1415,6 +1431,17 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
         int by = y + h - bar_h - 1;
         FillArea(x + 1, by - 1, w - 2, bar_h + 1, WHITE);
         draw_progress_bar(x + 1, by, w - 2, bar_h, pct);
+    }
+
+    // Favorite star badge in top-right corner of cover
+    if (b.favorite != 0) {
+        int r = hero ? 24 : 18;
+        int sx = x + w - r - (hero ? 14 : 10);
+        int sy = y + r + (hero ? 14 : 10);
+        DrawCircle(sx, sy, r + 2, WHITE);
+        DrawCircle(sx, sy, r, BLACK);
+        SetFont(hero ? f_small : f_tiny, WHITE);
+        DrawTextRect(sx - r, sy - r, r * 2, r * 2, "\xe2\x98\x85", ALIGN_CENTER | VALIGN_MIDDLE);
     }
 }
 
@@ -3042,9 +3069,18 @@ static void draw_ui() {
     int hdr_y = 22;
     int count_w = 180;
     int count_x = W - mx - count_w;
+    int search_w = 132;
+    int search_x = count_x - 14 - search_w;
+    r_search_btn = {search_x, hdr_y, search_w, 56};
     r_cat_prev = {mx - 12, hdr_y, 56, 56};
-    r_cat_next = {count_x - 68, hdr_y, 56, 56};
+    r_cat_next = {search_x - 68, hdr_y, 56, 56};
     r_more_btn = {0, 0, 0, 0};
+
+    bool has_search = (g_search_query[0] != '\0');
+    fill_round_rect(search_x, hdr_y + 4, search_w, 48, 8, has_search ? BLACK : BG_CARD);
+    DrawRect(search_x, hdr_y + 4, search_w, 48, has_search ? BLACK : MGRAY);
+    SetFont(f_tiny, has_search ? WHITE : DGRAY);
+    DrawTextRect(search_x, hdr_y + 4, search_w, 48, has_search ? "Clear" : "Search", ALIGN_CENTER | VALIGN_MIDDLE);
 
     draw_chevron_left(r_cat_prev.x + r_cat_prev.w / 2, hdr_y + 28, 10, BLACK);
     std::string cat_label = upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
@@ -3192,6 +3228,10 @@ static void draw_ui() {
 
     // Bottom Dock (removed)
     draw_dock(W, dock_y, dock_h);
+
+    if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
+    else if (show_coll_popup) draw_collection_popup(W, dock_y);
+    else if (show_cover_menu) draw_cover_action_menu(W, dock_y, selected_book_idx);
 
     if (show_cat_picker) {
         int pw = W - 112;
@@ -4108,8 +4148,126 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
+        // Cover action / collection / download-cover popups on Home
+        if (g_cover_dl_state > 0) {
+            if (g_cover_dl_state == 2 && r_cover_dl_ok.contains(par1, par2)) {
+                g_cover_dl_state = 0;
+                draw_ui();
+            }
+            ptr_down_ms = 0;
+            break;
+        }
+        if (show_coll_popup) {
+            if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
+                show_coll_popup = false;
+                draw_ui();
+            } else if (r_coll_input_box.contains(par1, par2)) {
+                OpenKeyboard("Collection name", g_coll_input, sizeof(g_coll_input) - 1, KBD_NORMAL,
+                             [](char *text) {
+                                 if (text && text != g_coll_input) {
+                                     std::strncpy(g_coll_input, text, sizeof(g_coll_input) - 1);
+                                     g_coll_input[sizeof(g_coll_input) - 1] = '\0';
+                                 }
+                                 show_coll_popup = true;
+                                 draw_ui();
+                             });
+            } else if (r_coll_add_btn.contains(par1, par2)) {
+                if (g_coll_input[0]) {
+                    add_book_to_collection(selected_book_idx, g_coll_input);
+                    g_coll_input[0] = '\0';
+                    show_coll_popup = false;
+                    draw_ui();
+                }
+            } else {
+                for (int i = 0; i < 8 && i < static_cast<int>(g_collections.size()); ++i) {
+                    if (r_coll_rows[i].contains(par1, par2)) {
+                        toggle_book_collection(selected_book_idx, g_collections[i].label);
+                        draw_ui();
+                        break;
+                    }
+                }
+            }
+            ptr_down_ms = 0;
+            break;
+        }
+        if (show_cover_menu) {
+            if (r_menu_fav.contains(par1, par2)) {
+                toggle_book_favorite(selected_book_idx);
+                show_cover_menu = false;
+                draw_ui();
+            } else if (r_menu_coll.contains(par1, par2)) {
+                show_cover_menu = false;
+                show_coll_popup = true;
+                g_coll_input[0] = '\0';
+                draw_ui();
+            } else if (r_menu_dl_cover.contains(par1, par2)) {
+                show_cover_menu = false;
+                g_cover_dl_state = 1;
+                g_cover_dl_ok = false;
+                g_cover_dl_msg = "";
+                draw_ui();
+                if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
+                    BookItem &bk = all_books[selected_book_idx];
+                    if (!bk.fast_hash.empty()) {
+                        char out_p[384];
+                        std::snprintf(out_p, sizeof(out_p),
+                                      "/mnt/ext1/system/cover_chache/hashed/1%s.png",
+                                      bk.fast_hash.c_str());
+                        char msg[128] = "";
+                        int rc = bs_download_cover_from_redis(
+                            "/mnt/ext1/applications/config/pbdbfixer.json",
+                            bk.fast_hash.c_str(),
+                            bk.title.c_str(),
+                            out_p, msg, sizeof(msg));
+                        g_cover_dl_ok = (rc == 0);
+                        g_cover_dl_msg = msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed");
+                        if (rc == 0) {
+                            bk.cover_hero = nullptr;
+                            bk.cover_thumb = nullptr;
+                            bk.cover_gal = nullptr;
+                            bk.cover_hero_tried = false;
+                            bk.cover_thumb_tried = false;
+                            bk.cover_gal_tried = false;
+                        }
+                    } else {
+                        g_cover_dl_ok = false;
+                        g_cover_dl_msg = "Missing book fast_hash";
+                    }
+                } else {
+                    g_cover_dl_ok = false;
+                    g_cover_dl_msg = "No book selected";
+                }
+                g_cover_dl_state = 2;
+                draw_ui();
+            } else {
+                show_cover_menu = false;
+                draw_ui();
+            }
+            ptr_down_ms = 0;
+            break;
+        }
         // NEW HOME (Book Grid) tap handlers
-        if (r_books_badge.contains(par1, par2)) {
+        if (r_search_btn.contains(par1, par2)) {
+            if (g_search_query[0] != '\0') {
+                g_search_query[0] = '\0';
+                gallery_page = 0;
+                shelf_offset = 0;
+                update_category_books();
+                draw_ui();
+            } else {
+                OpenKeyboard("Search title or author", g_search_query, sizeof(g_search_query) - 1, KBD_NORMAL,
+                             [](char *text) {
+                                 if (text && text != g_search_query) {
+                                     std::strncpy(g_search_query, text, sizeof(g_search_query) - 1);
+                                     g_search_query[sizeof(g_search_query) - 1] = '\0';
+                                 }
+                                 gallery_page = 0;
+                                 shelf_offset = 0;
+                                 update_category_books();
+                                 draw_ui();
+                             });
+            }
+        } else if (r_books_badge.contains(par1, par2)) {
             g_sync_state = 1;
             draw_ui();
         } else if (r_cat_label_btn.contains(par1, par2)) {
@@ -4165,14 +4323,19 @@ static int main_handler(int type, int par1, int par2) {
                     break;
                 }
             }
+            bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
             ptr_down_ms = 0;
             if (!handled) {
                 int start = gallery_page * 12;
                 for (int i = 0; i < 12; ++i) {
                     if (r_gal_slots[i].contains(par1, par2) && start + i < static_cast<int>(cat_book_indices.size())) {
                         selected_book_idx = cat_book_indices[start + i];
-                        g_desc_scroll_line = 0;
-                        show_detail_view = true;
+                        if (is_long) {
+                            show_cover_menu = true;
+                        } else {
+                            g_desc_scroll_line = 0;
+                            show_detail_view = true;
+                        }
                         draw_ui();
                         break;
                     }
