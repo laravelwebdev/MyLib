@@ -1367,6 +1367,13 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
                          NULL, NULL, NULL) == SQLITE_OK) {
             fixed += sqlite3_changes(db);
         }
+        /* Mark as unread rule: if completed=0 and cpage >= npage, reset cpage & npage to NULL */
+        if (sqlite3_exec(db,
+                         "UPDATE books_settings SET cpage = NULL, npage = NULL "
+                         "WHERE IFNULL(completed, 0) = 0 AND npage > 0 AND cpage >= npage;",
+                         NULL, NULL, NULL) == SQLITE_OK) {
+            fixed += sqlite3_changes(db);
+        }
         out->progress_fixed = fixed;
     }
     if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {

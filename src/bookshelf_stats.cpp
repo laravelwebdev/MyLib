@@ -524,22 +524,15 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
         draw_progress_bar(x + 1, by, w - 2, bar_h, pct);
     }
 
-    // Favorite bookmark ribbon notch at top-right edge of cover
+    // Favorite star badge (slightly larger) in top-right corner of cover
     if (b.favorite != 0) {
-        int rw = hero ? 28 : 20;
-        int rh = hero ? 46 : 34;
-        int rx = x + w - rw - (hero ? 18 : 12);
-        int ry = y;
-        // Subtle 1px white outline so ribbon stays legible on dark covers
-        FillArea(rx - 1, ry, rw + 2, rh + 1, WHITE);
-        // Solid black bookmark body + V-notch bottom
-        int notch = hero ? 10 : 7;
-        FillArea(rx, ry, rw, rh - notch, BLACK);
-        for (int i = 0; i < notch; ++i) {
-            int cut = (rw * (notch - i)) / (notch * 2);
-            DrawLine(rx, ry + rh - 1 - i, rx + cut, ry + rh - 1 - i, BLACK);
-            DrawLine(rx + rw - 1 - cut, ry + rh - 1 - i, rx + rw - 1, ry + rh - 1 - i, BLACK);
-        }
+        int r = hero ? 28 : 22;
+        int sx = x + w - r - (hero ? 14 : 10);
+        int sy = y + r + (hero ? 14 : 10);
+        DrawCircle(sx, sy, r + 2, WHITE);
+        DrawCircle(sx, sy, r, BLACK);
+        SetFont(hero ? f_med : f_small, WHITE);
+        DrawTextRect(sx - r, sy - r, r * 2, r * 2, "\xe2\x98\x85", ALIGN_CENTER | VALIGN_MIDDLE);
     }
 }
 
