@@ -436,6 +436,8 @@ static Rect r_hero_cover;
 static Rect r_quote_box;
 static Rect r_cat_prev, r_cat_next, r_more_btn;
 static Rect r_cat_label_btn;
+static Rect r_search_btn, r_search_clear;
+static char g_search_query[128] = "";
 static Rect r_dock[5];
 
 // Category Picker Popup state (tap "ALL BOOKS v" in Home header)
@@ -1338,6 +1340,22 @@ static void update_category_books() {
             cat_book_indices.push_back(i);
         }
     }
+    if (g_search_query[0]) {
+        std::string needle = upper_str(g_search_query);
+        cat_book_indices.erase(
+            std::remove_if(cat_book_indices.begin(), cat_book_indices.end(), [&needle](int i) {
+                const BookItem &b = all_books[i];
+                if (upper_str(b.title).find(needle) != std::string::npos) return false;
+                if (upper_str(b.author).find(needle) != std::string::npos) return false;
+                if (upper_str(b.series).find(needle) != std::string::npos) return false;
+                if (upper_str(b.genre).find(needle) != std::string::npos) return false;
+                for (const auto &collection : b.collections) {
+                    if (upper_str(collection).find(needle) != std::string::npos) return false;
+                }
+                return true;
+            }),
+            cat_book_indices.end());
+    }
     if (cat == "RECENTLY ADDED") {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
             if (all_books[a].ts_added != all_books[b].ts_added) {
@@ -1415,6 +1433,15 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
         int by = y + h - bar_h - 1;
         FillArea(x + 1, by - 1, w - 2, bar_h + 1, WHITE);
         draw_progress_bar(x + 1, by, w - 2, bar_h, pct);
+    }
+    if (b.favorite && (mode == 1 || mode == 2)) {
+        int badge = (mode == 1) ? 48 : 36;
+        int bx = x + w - badge - 10;
+        int by = y + 10;
+        FillArea(bx, by, badge, badge, BLACK);
+        DrawRect(bx, by, badge, badge, WHITE);
+        SetFont(f_tiny, WHITE);
+        DrawTextRect(bx, by, badge, badge, "F", ALIGN_CENTER | VALIGN_MIDDLE);
     }
 }
 
@@ -3042,8 +3069,11 @@ static void draw_ui() {
     int hdr_y = 22;
     int count_w = 180;
     int count_x = W - mx - count_w;
+    r_search_btn = {count_x - 124, hdr_y, 56, 56};
+    r_search_clear = {0, 0, 0, 0};
+    if (g_search_query[0]) r_search_clear = {count_x - 68, hdr_y, 56, 56};
     r_cat_prev = {mx - 12, hdr_y, 56, 56};
-    r_cat_next = {count_x - 68, hdr_y, 56, 56};
+    r_cat_next = {r_search_btn.x - 68, hdr_y, 56, 56};
     r_more_btn = {0, 0, 0, 0};
 
     draw_chevron_left(r_cat_prev.x + r_cat_prev.w / 2, hdr_y + 28, 10, BLACK);
@@ -3060,6 +3090,28 @@ static void draw_ui() {
         DrawLine(caret_x - (9 - r), caret_y - 4 + r, caret_x + (9 - r), caret_y - 4 + r, BLACK);
     }
     draw_chevron_right(r_cat_next.x + r_cat_next.w / 2, hdr_y + 28, 10, BLACK);
+
+    if (g_search_query[0]) {
+        FillArea(r_search_btn.x, r_search_btn.y, r_search_btn.w, r_search_btn.h, BLACK);
+        DrawRect(r_search_btn.x, r_search_btn.y, r_search_btn.w, r_search_btn.h, BLACK);
+    } else {
+        FillArea(r_search_btn.x, r_search_btn.y, r_search_btn.w, r_search_btn.h, WHITE);
+        DrawRect(r_search_btn.x, r_search_btn.y, r_search_btn.w, r_search_btn.h, MGRAY);
+    }
+    int sx = r_search_btn.x + 16;
+    int sy = r_search_btn.y + 18;
+    DrawCircle(sx, sy, 9, g_search_query[0] ? WHITE : BLACK);
+    DrawCircle(sx, sy, 6, g_search_query[0] ? BLACK : WHITE);
+    DrawLine(sx + 7, sy + 7, sx + 15, sy + 15, g_search_query[0] ? WHITE : BLACK);
+    DrawLine(sx + 8, sy + 7, sx + 16, sy + 15, g_search_query[0] ? WHITE : BLACK);
+    if (g_search_query[0]) {
+        FillArea(r_search_clear.x, r_search_clear.y, r_search_clear.w, r_search_clear.h, WHITE);
+        DrawRect(r_search_clear.x, r_search_clear.y, r_search_clear.w, r_search_clear.h, MGRAY);
+        int cx = r_search_clear.x + r_search_clear.w / 2;
+        int cy = r_search_clear.y + r_search_clear.h / 2;
+        DrawLine(cx - 10, cy - 10, cx + 10, cy + 10, BLACK);
+        DrawLine(cx - 10, cy + 10, cx + 10, cy - 10, BLACK);
+    }
 
     int total_items = static_cast<int>(cat_book_indices.size());
     char cbuf[32];
@@ -3091,6 +3143,13 @@ static void draw_ui() {
             draw_cover(bx, by, gw, gh, b, 2);
         }
     }
+    if (total_items == 0) {
+        int box_y = gy0 + 220;
+        SetFont(g_search_query[0] ? f_med : f_small, MGRAY);
+        DrawTextRect(mx, box_y, W - mx * 2, 68,
+                     g_search_query[0] ? "No books match your search" : "No books in this category",
+                     ALIGN_CENTER | VALIGN_MIDDLE);
+    }
 
     // Minimal pagination bar matching the unified design: < Prev | Page X of Y | Next >
     int py = dock_y - 68;
@@ -3108,6 +3167,10 @@ static void draw_ui() {
     std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", gallery_page + 1, total_pages);
     SetFont(f_small, BLACK);
     DrawTextRect(W / 2 - 140, py, 280, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+
+    if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
+    else if (show_coll_popup) draw_collection_popup(W, dock_y);
+    else if (show_cover_menu) draw_cover_action_menu(W, dock_y, selected_book_idx);
 
     if (g_sync_state > 0) {
         int pw = std::min(W - 96, 860);
@@ -3532,7 +3595,12 @@ static int main_handler(int type, int par1, int par2) {
         break;
     case EVT_KEYPRESS:
         if (par1 == KEY_BACK || par1 == KEY_HOME) {
-            if (g_sync_state == 1 || g_sync_state == 3) {
+            if (show_cover_menu || show_coll_popup || g_cover_dl_state > 0) {
+                show_cover_menu = false;
+                show_coll_popup = false;
+                g_cover_dl_state = 0;
+                draw_ui();
+            } else if (g_sync_state == 1 || g_sync_state == 3) {
                 g_sync_state = 0;
                 draw_ui();
             } else if (show_cat_picker) {
@@ -3553,6 +3621,11 @@ static int main_handler(int type, int par1, int par2) {
                 draw_ui();
             } else if (g_page != 0) {
                 g_page = 0;
+                draw_ui();
+            } else if (g_search_query[0]) {
+                g_search_query[0] = '\0';
+                gallery_page = 0;
+                update_category_books();
                 draw_ui();
             } else {
                 OpenBook("/ebrmain/bin/bookshelf.app", "", 0);
@@ -3594,6 +3667,21 @@ static int main_handler(int type, int par1, int par2) {
         break;
     case EVT_POINTERLONG:
         if (!show_apps_view && !show_gallery_view && edit_dock_slot < 0) {
+            if (g_page == 0 && show_detail_view == false && show_cat_picker == false &&
+                g_sync_state == 0) {
+                int start = gallery_page * 12;
+                for (int i = 0; i < 12; ++i) {
+                    if (r_gal_slots[i].contains(par1, par2) &&
+                        start + i < static_cast<int>(cat_book_indices.size())) {
+                        selected_book_idx = cat_book_indices[start + i];
+                        show_cover_menu = true;
+                        ptr_long_handled = true;
+                        draw_ui();
+                        break;
+                    }
+                }
+                if (ptr_long_handled) break;
+            }
             for (int i = 0; i < static_cast<int>(dock_items.size()) && i < 5; ++i) {
                 if (r_dock[i].contains(par1, par2)) {
                     edit_dock_slot = i;
@@ -3608,6 +3696,100 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_POINTERUP:
         if (ptr_long_handled) {
             ptr_long_handled = false;
+            ptr_down_ms = 0;
+            break;
+        }
+        if (!show_detail_view && g_page == 0 && show_apps_view == false &&
+            show_gallery_view == false && show_cat_picker == false &&
+            (show_cover_menu || show_coll_popup || g_cover_dl_state > 0)) {
+            if (g_cover_dl_state == 2 && r_cover_dl_ok.contains(par1, par2)) {
+                g_cover_dl_state = 0;
+                draw_ui();
+            } else if (show_coll_popup) {
+                if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
+                    show_coll_popup = false;
+                    draw_ui();
+                } else if (r_coll_input_box.contains(par1, par2)) {
+                    OpenKeyboard("Collection name", g_coll_input, sizeof(g_coll_input) - 1, KBD_NORMAL,
+                                 [](char *text) {
+                                     if (text && text != g_coll_input) {
+                                         std::strncpy(g_coll_input, text, sizeof(g_coll_input) - 1);
+                                         g_coll_input[sizeof(g_coll_input) - 1] = '\0';
+                                     }
+                                     show_coll_popup = true;
+                                     draw_ui();
+                                 });
+                } else if (r_coll_add_btn.contains(par1, par2)) {
+                    if (g_coll_input[0]) {
+                        add_book_to_collection(selected_book_idx, g_coll_input);
+                        g_coll_input[0] = '\0';
+                        show_coll_popup = false;
+                        draw_ui();
+                    }
+                } else {
+                    for (int i = 0; i < 8 && i < static_cast<int>(g_collections.size()); ++i) {
+                        if (r_coll_rows[i].contains(par1, par2)) {
+                            toggle_book_collection(selected_book_idx, g_collections[i].label);
+                            draw_ui();
+                            break;
+                        }
+                    }
+                }
+            } else if (show_cover_menu) {
+                if (r_menu_fav.contains(par1, par2)) {
+                    toggle_book_favorite(selected_book_idx);
+                    show_cover_menu = false;
+                    update_category_books();
+                    draw_ui();
+                } else if (r_menu_coll.contains(par1, par2)) {
+                    show_cover_menu = false;
+                    show_coll_popup = true;
+                    g_coll_input[0] = '\0';
+                    draw_ui();
+                } else if (r_menu_dl_cover.contains(par1, par2)) {
+                    show_cover_menu = false;
+                    g_cover_dl_state = 1;
+                    g_cover_dl_ok = false;
+                    g_cover_dl_msg = "";
+                    draw_ui();
+                    if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
+                        BookItem &bk = all_books[selected_book_idx];
+                        if (!bk.fast_hash.empty()) {
+                            char out_p[384];
+                            std::snprintf(out_p, sizeof(out_p),
+                                          "/mnt/ext1/system/cover_chache/hashed/1%s.png",
+                                          bk.fast_hash.c_str());
+                            char msg[128] = "";
+                            int rc = bs_download_cover_from_redis(
+                                "/mnt/ext1/applications/config/pbdbfixer.json",
+                                bk.fast_hash.c_str(),
+                                bk.title.c_str(),
+                                out_p, msg, sizeof(msg));
+                            g_cover_dl_ok = (rc == 0);
+                            g_cover_dl_msg = msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed");
+                            if (rc == 0) {
+                                bk.cover_hero = nullptr;
+                                bk.cover_thumb = nullptr;
+                                bk.cover_gal = nullptr;
+                                bk.cover_hero_tried = false;
+                                bk.cover_thumb_tried = false;
+                                bk.cover_gal_tried = false;
+                            }
+                        } else {
+                            g_cover_dl_ok = false;
+                            g_cover_dl_msg = "Missing book fast_hash";
+                        }
+                    } else {
+                        g_cover_dl_ok = false;
+                        g_cover_dl_msg = "No book selected";
+                    }
+                    g_cover_dl_state = 2;
+                    draw_ui();
+                } else {
+                    show_cover_menu = false;
+                    draw_ui();
+                }
+            }
             ptr_down_ms = 0;
             break;
         }
@@ -4109,7 +4291,24 @@ static int main_handler(int type, int par1, int par2) {
             break;
         }
         // NEW HOME (Book Grid) tap handlers
-        if (r_books_badge.contains(par1, par2)) {
+        if (r_search_clear.contains(par1, par2)) {
+            g_search_query[0] = '\0';
+            gallery_page = 0;
+            update_category_books();
+            draw_ui();
+        } else if (r_search_btn.contains(par1, par2)) {
+            OpenKeyboard("Search books", g_search_query, sizeof(g_search_query) - 1, KBD_NORMAL,
+                         [](char *text) {
+                             if (text) {
+                                 std::strncpy(g_search_query, text, sizeof(g_search_query) - 1);
+                                 g_search_query[sizeof(g_search_query) - 1] = '\0';
+                             }
+                             gallery_page = 0;
+                             shelf_offset = 0;
+                             update_category_books();
+                             draw_ui();
+                         });
+        } else if (r_books_badge.contains(par1, par2)) {
             g_sync_state = 1;
             draw_ui();
         } else if (r_cat_label_btn.contains(par1, par2)) {
