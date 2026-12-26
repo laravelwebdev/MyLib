@@ -284,41 +284,27 @@ static Rect r_picker_rows[10];
 static Rect r_picker_del[10];
 static Rect r_picker_prev, r_picker_next, r_picker_close;
 
-// Book detail cover hold menu & Add to Collection popup
-static bool show_cover_menu = false;
+// Book detail / collection popup & search state
 static bool show_coll_popup = false;
-static bool show_open_choice = false;
-static int g_dl_book_state = 0; // 0=closed, 1=downloading, 2=error
-static int g_dl_book_pct = 0;
-static std::string g_dl_book_msg;
-static Rect r_open_box, r_open_cloud, r_open_gdrive, r_dl_book_ok;
-static int g_cover_dl_state = 0; // 0=closed, 1=downloading, 2=done
-static bool g_cover_dl_ok = false;
-static std::string g_cover_dl_msg;
-static Rect r_cover_dl_ok;
 static char g_coll_input[128] = "";
 static char g_search_query[128] = "";
 static Rect r_search_btn;
 static Rect r_stats_btn;
 static Rect r_stats_back;
-static Rect r_menu_box, r_menu_fav, r_menu_coll, r_menu_dl_cover;
 static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
 static Rect r_coll_rows[8];
 static Rect r_coll_del[8];
 
-// Online-only Redis Sync popup state (tap "557 books" badge on Home)
+// Sync & Maintenance options popup state (tap Sync icon button on Home)
 static Rect r_books_badge;
-static int g_sync_state = 0; // 0=closed, 1=confirm, 2=running, 3=done
-static int g_sync_pct = 0;
-static std::string g_sync_step;
-static std::string g_sync_msg;
-static bool g_sync_ok = false;
+static int g_sync_state = 0; // 0=closed, 1=options picker
 static bool g_sync_opt_redis = true;
 static bool g_sync_opt_cleanup = true;
 static bool g_sync_opt_progress = true;
 static bool g_sync_opt_covers = false;
 static Rect r_sync_opts[4];
 static Rect r_sync_primary, r_sync_cancel;
+static std::string g_active_font_family;
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
 static Rect r_app_slots[16];
@@ -675,20 +661,142 @@ static const std::string &get_book_synopsis(int idx) {
 #include "view_home.h"
 static bool g_app_visible = true;
 
+static std::string normalize_font_name(const char *raw) {
+    if (!raw || !raw[0]) return "";
+    std::string s(raw);
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    s = s.substr(a, b - a);
+    size_t comma = s.find(',');
+    if (comma != std::string::npos) s.resize(comma);
+    size_t slash = s.rfind('/');
+    if (slash != std::string::npos) s = s.substr(slash + 1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+
+    static const char *kExts[4] = {".ttf", ".otf", ".ttc", ".pfb"};
+    std::string low = trim_lower(s);
+    for (const char *ext : kExts) {
+        size_t el = std::strlen(ext);
+        if (low.size() > el && low.compare(low.size() - el, el, ext) == 0) {
+            s.resize(s.size() - el);
+            low.resize(low.size() - el);
+            break;
+        }
+    }
+    static const char *kRegSuf[4] = {"-regular", " regular", "_regular", "-book"};
+    for (const char *suf : kRegSuf) {
+        size_t sl = std::strlen(suf);
+        if (low.size() > sl && low.compare(low.size() - sl, sl, suf) == 0) {
+            s.resize(s.size() - sl);
+            break;
+        }
+    }
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    return s;
+}
+
+static std::string detect_system_font_family() {
+    if (iconfig *cfg = GetGlobalConfig()) {
+        static const char *kCfgKeys[4] = {"menu.font", "font_family", "system.font", "font"};
+        for (const char *k : kCfgKeys) {
+            std::string cand = normalize_font_name(ReadString(cfg, k, ""));
+            if (!cand.empty()) return cand;
+        }
+    }
+    static const char *kThemeKeys[3] = {"menu.font", "font.default", "default"};
+    for (const char *k : kThemeKeys) {
+        if (ifont *tf = GetThemeFont(k, "")) {
+            std::string cand = normalize_font_name(tf->family && tf->family[0] ? tf->family : tf->name);
+            if (!cand.empty()) return cand;
+        }
+    }
+    return "LiberationSans";
+}
+
+static ifont *open_font_with_fallback(const std::string &family, int size, bool bold) {
+    if (bold) {
+        std::string cands[4] = {
+            family + "-Bold",
+            family + " Bold",
+            family + "B",
+            family
+        };
+        for (const auto &c : cands) {
+            if (!c.empty()) {
+                if (ifont *f = OpenFont(c.c_str(), size, 1)) return f;
+            }
+        }
+        if (ifont *f = OpenFont("LiberationSans-Bold", size, 1)) return f;
+        return OpenFont("LiberationSans", size, 1);
+    }
+    std::string cands[2] = {family, family + "-Regular"};
+    for (const auto &c : cands) {
+        if (!c.empty()) {
+            if (ifont *f = OpenFont(c.c_str(), size, 1)) return f;
+        }
+    }
+    return OpenFont("LiberationSans", size, 1);
+}
+
+static void close_app_fonts() {
+    if (f_hdr)   { CloseFont(f_hdr);   f_hdr = nullptr; }
+    if (f_title) { CloseFont(f_title); f_title = nullptr; }
+    if (f_med)   { CloseFont(f_med);   f_med = nullptr; }
+    if (f_small) { CloseFont(f_small); f_small = nullptr; }
+    if (f_tiny)  { CloseFont(f_tiny);  f_tiny = nullptr; }
+    if (f_label) { CloseFont(f_label); f_label = nullptr; }
+}
+
+static void load_app_fonts(bool force = false) {
+    std::string fam = detect_system_font_family();
+    if (!force && fam == g_active_font_family && f_title != nullptr) return;
+    close_app_fonts();
+    f_hdr   = open_font_with_fallback(fam, 46, false);
+    f_title = open_font_with_fallback(fam, 48, true);
+    f_med   = open_font_with_fallback(fam, 38, false);
+    f_small = open_font_with_fallback(fam, 34, false);
+    f_tiny  = open_font_with_fallback(fam, 29, false);
+    f_label = open_font_with_fallback(fam, 27, true);
+    g_active_font_family = fam;
+}
+
 static void on_gdrive_progress(int pct, const char *step) {
     static int s_last_pct = -1;
-    g_dl_book_pct = pct;
-    g_dl_book_msg = step ? step : "Downloading...";
-    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct - s_last_pct >= 10) {
+    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 10) {
         s_last_pct = (pct >= 100) ? -1 : pct;
-        use_soft_update = true;
-        draw_ui();
+        UpdateProgressbar(step ? step : "Downloading...", pct);
     }
+}
+
+static void on_sync_progress(int pct, const char *step) {
+    static int s_last_pct = -1;
+    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 10) {
+        s_last_pct = (pct >= 100) ? -1 : pct;
+        UpdateProgressbar(step ? step : "", pct);
+    }
+}
+
+static bool download_book_with_native_progress(BookItem &bk, const char *target_hash,
+                                               const char *title, const char *init_msg,
+                                               std::string &out_path, char *msg, size_t msg_sz) {
+    if (!require_network()) return false;
+    out_path = safe_local_book_path(bk);
+    OpenProgressbar(ICON_INFORMATION, title, init_msg, 0, nullptr);
+    int rc = bs_download_book_from_gdrive(
+        MYLIB_CONFIG_PATH,
+        target_hash,
+        bk.title.c_str(),
+        out_path.c_str(),
+        on_gdrive_progress,
+        msg, msg_sz);
+    CloseProgressbar();
+    return (rc == 0);
 }
 
 static void open_book_idx(int idx) {
     if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
-    const BookItem &b = all_books[idx];
+    BookItem &b = all_books[idx];
 
     std::string clean_path = b.full_path;
     size_t pos = 0;
@@ -702,68 +810,110 @@ static void open_book_idx(int idx) {
         OpenBook(clean_path.c_str(), "", 0);
         return;
     }
-    show_open_choice = true;
-    draw_ui();
-}
 
-static void on_sync_progress(int pct, const char *step) {
-    static int s_last_pct = -1;
-    g_sync_pct = pct;
-    g_sync_step = step ? step : "";
-    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct - s_last_pct >= 10) {
-        s_last_pct = (pct >= 100) ? -1 : pct;
-        use_soft_update = true;
+    int choice = DialogSynchro(
+        ICON_QUESTION,
+        "DOWNLOAD BOOK",
+        "File is not on this device.\nDownload from Google Drive?",
+        "Download", "Cancel", nullptr);
+    if (choice != 1) return;
+
+    std::string out_p;
+    char msg[128] = "";
+    if (download_book_with_native_progress(
+            b, b.fast_hash.c_str(), "DOWNLOAD BOOK",
+            "Connecting to Google Drive...", out_p, msg, sizeof(msg))) {
+        bs_register_local_book_file(MYLIB_EXPLORER_DB, b.id, b.fast_hash.c_str(), out_p.c_str());
+        b.full_path = out_p;
+        b.is_local = 1;
         draw_ui();
+        OpenBook(out_p.c_str(), "", 0);
+    } else {
+        draw_ui();
+        if (msg[0]) {
+            Message(ICON_ERROR, "Download Failed", msg, 3500);
+        }
     }
 }
 
 static void run_cover_download_action() {
-    show_cover_menu = false;
     if (!require_network()) {
         draw_ui();
         return;
     }
-    g_cover_dl_state = 1;
-    g_cover_dl_ok = false;
-    g_cover_dl_msg = "";
-    draw_ui();
-    if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
-        BookItem &bk = all_books[selected_book_idx];
-        if (!bk.fast_hash.empty()) {
-            char out_p[384];
-            // On PocketBook Era, cover_chache/hashed always uses prefix 1 even for cloud-synced books
-            std::snprintf(out_p, sizeof(out_p),
-                          "/mnt/ext1/system/cover_chache/hashed/1%s.png",
-                          bk.fast_hash.c_str());
-            char msg[128] = "";
-            int rc = bs_download_cover_from_redis(
-                MYLIB_CONFIG_PATH,
-                bk.fast_hash.c_str(),
-                bk.title.c_str(),
-                out_p, msg, sizeof(msg));
-            g_cover_dl_ok = (rc == 0);
-            g_cover_dl_msg = msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed");
-            if (rc == 0) {
-                if (bk.cover_hero && bk.cover_hero != bk.cover_thumb && bk.cover_hero != bk.cover_gal) std::free(bk.cover_hero);
-                if (bk.cover_gal && bk.cover_gal != bk.cover_thumb) std::free(bk.cover_gal);
-                if (bk.cover_thumb) std::free(bk.cover_thumb);
-                bk.cover_hero = nullptr;
-                bk.cover_thumb = nullptr;
-                bk.cover_gal = nullptr;
-                bk.cover_hero_tried = false;
-                bk.cover_thumb_tried = false;
-                bk.cover_gal_tried = false;
-            }
-        } else {
-            g_cover_dl_ok = false;
-            g_cover_dl_msg = "Missing book fast_hash";
-        }
-    } else {
-        g_cover_dl_ok = false;
-        g_cover_dl_msg = "No book selected";
+    if (selected_book_idx < 0 || selected_book_idx >= static_cast<int>(all_books.size())) {
+        Message(ICON_ERROR, "Download Cover", "No book selected", 2500);
+        return;
     }
-    g_cover_dl_state = 2;
+    BookItem &bk = all_books[selected_book_idx];
+    if (bk.fast_hash.empty()) {
+        Message(ICON_ERROR, "Download Cover", "Missing book fast_hash", 2500);
+        return;
+    }
+
+    OpenProgressbar(ICON_INFORMATION, "DOWNLOAD COVER", "Downloading cover from Redis...", 30, nullptr);
+    char out_p[384];
+    // On PocketBook Era, cover_chache/hashed always uses prefix 1 even for cloud-synced books
+    std::snprintf(out_p, sizeof(out_p),
+                  "/mnt/ext1/system/cover_chache/hashed/1%s.png",
+                  bk.fast_hash.c_str());
+    char msg[128] = "";
+    int rc = bs_download_cover_from_redis(
+        MYLIB_CONFIG_PATH,
+        bk.fast_hash.c_str(),
+        bk.title.c_str(),
+        out_p, msg, sizeof(msg));
+    CloseProgressbar();
+
+    if (rc == 0) {
+        if (bk.cover_hero && bk.cover_hero != bk.cover_thumb && bk.cover_hero != bk.cover_gal) std::free(bk.cover_hero);
+        if (bk.cover_gal && bk.cover_gal != bk.cover_thumb) std::free(bk.cover_gal);
+        if (bk.cover_thumb) std::free(bk.cover_thumb);
+        bk.cover_hero = nullptr;
+        bk.cover_thumb = nullptr;
+        bk.cover_gal = nullptr;
+        bk.cover_hero_tried = false;
+        bk.cover_thumb_tried = false;
+        bk.cover_gal_tried = false;
+    }
     draw_ui();
+    Message(rc == 0 ? ICON_INFORMATION : ICON_ERROR,
+            "Download Cover",
+            msg[0] ? msg : (rc == 0 ? "Cover updated" : "Download failed"),
+            2500);
+}
+
+static void cover_menu_handler(int index) {
+    if (index == 1) {
+        toggle_book_favorite(selected_book_idx);
+        draw_ui();
+    } else if (index == 2) {
+        show_coll_popup = true;
+        g_coll_input[0] = '\0';
+        draw_ui();
+    } else if (index == 4) {
+        run_cover_download_action();
+    }
+}
+
+static void open_native_cover_menu(int x, int y) {
+    bool is_fav = (selected_book_idx >= 0 &&
+                   selected_book_idx < static_cast<int>(all_books.size()) &&
+                   all_books[selected_book_idx].favorite != 0);
+    static char s_fav_label[48];
+    static char s_hdr[] = "BOOK OPTIONS";
+    static char s_coll[] = "Add to Collection";
+    static char s_dl[] = "Download Cover";
+    std::snprintf(s_fav_label, sizeof(s_fav_label), "%s",
+                  is_fav ? "Remove from Favorite" : "Add to Favorite");
+    static imenu menu[6];
+    menu[0] = {ITEM_HEADER,    0, s_hdr,       nullptr};
+    menu[1] = {ITEM_ACTIVE,    1, s_fav_label, nullptr};
+    menu[2] = {ITEM_ACTIVE,    2, s_coll,      nullptr};
+    menu[3] = {ITEM_SEPARATOR, 3, nullptr,     nullptr};
+    menu[4] = {ITEM_ACTIVE,    4, s_dl,        nullptr};
+    menu[5] = {0,              0, nullptr,     nullptr};
+    OpenMenu(menu, 0, x, y, cover_menu_handler);
 }
 
 static void refresh_if_db_changed() {
@@ -794,12 +944,7 @@ static int main_handler(int type, int par1, int par2) {
         dbg_log("EVT_INIT start");
         SetPanelType(1);
         SetPanelSeparatorEnabled(0);
-        f_hdr = OpenFont("LiberationSans", 46, 1);
-        f_title = OpenFont("LiberationSans-Bold", 48, 1);
-        f_med = OpenFont("LiberationSans", 38, 1);
-        f_small = OpenFont("LiberationSans", 34, 1);
-        f_tiny = OpenFont("LiberationSans", 29, 1);
-        f_label = OpenFont("LiberationSans-Bold", 27, 1);
+        load_app_fonts(true);
 
         std::srand(static_cast<unsigned int>(std::time(nullptr)) ^ static_cast<unsigned int>(getpid()));
         g_quote_idx = std::rand() % kNumQuotes;
@@ -827,6 +972,7 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_FOREGROUND:
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
+        load_app_fonts(false);
         refresh_if_db_changed();
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
@@ -842,7 +988,7 @@ static int main_handler(int type, int par1, int par2) {
         break;
     case EVT_KEYPRESS:
         if (par1 == KEY_BACK || par1 == KEY_HOME) {
-            if (g_sync_state == 1 || g_sync_state == 3) {
+            if (g_sync_state == 1) {
                 g_sync_state = 0;
                 draw_ui();
             } else if (show_cat_picker) {
@@ -984,68 +1130,6 @@ static int main_handler(int type, int par1, int par2) {
                     break;
                 }
             }
-            if (g_dl_book_state > 0) {
-                if (g_dl_book_state == 2 && r_dl_book_ok.contains(par1, par2)) {
-                    g_dl_book_state = 0;
-                    draw_ui();
-                }
-                ptr_down_ms = 0;
-                break;
-            }
-            if (show_open_choice) {
-                show_open_choice = false;
-                if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
-                    BookItem &bk = all_books[selected_book_idx];
-                    if (r_open_cloud.contains(par1, par2)) {
-                        draw_ui();
-                    } else if (r_open_gdrive.contains(par1, par2)) {
-                        if (!require_network()) {
-                            draw_ui();
-                            ptr_down_ms = 0;
-                            return 0;
-                        }
-                        g_dl_book_state = 1;
-                        g_dl_book_pct = 0;
-                        g_dl_book_msg = "Connecting to Google Drive...";
-                        draw_ui();
-                        std::string out_p = safe_local_book_path(bk);
-                        char msg[128] = "";
-                        int rc = bs_download_book_from_gdrive(
-                            MYLIB_CONFIG_PATH,
-                            bk.fast_hash.c_str(),
-                            bk.title.c_str(),
-                            out_p.c_str(),
-                            on_gdrive_progress,
-                            msg, sizeof(msg));
-                        if (rc == 0) {
-                            bs_register_local_book_file(MYLIB_EXPLORER_DB, bk.id, bk.fast_hash.c_str(), out_p.c_str());
-                            g_dl_book_state = 0;
-                            bk.full_path = out_p;
-                            bk.is_local = 1;
-                            draw_ui();
-                            OpenBook(out_p.c_str(), "", 0);
-                        } else {
-                            g_dl_book_state = 2;
-                            g_dl_book_msg = msg[0] ? msg : "Download failed";
-                            draw_ui();
-                        }
-                    } else {
-                        draw_ui();
-                    }
-                } else {
-                    draw_ui();
-                }
-                ptr_down_ms = 0;
-                break;
-            }
-            if (g_cover_dl_state > 0) {
-                if (g_cover_dl_state == 2 && r_cover_dl_ok.contains(par1, par2)) {
-                    g_cover_dl_state = 0;
-                    draw_ui();
-                }
-                ptr_down_ms = 0;
-                break;
-            }
             if (show_coll_popup) {
                 if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
                     show_coll_popup = false;
@@ -1079,25 +1163,6 @@ static int main_handler(int type, int par1, int par2) {
                 ptr_down_ms = 0;
                 break;
             }
-            if (show_cover_menu) {
-                if (r_menu_fav.contains(par1, par2)) {
-                    toggle_book_favorite(selected_book_idx);
-                    show_cover_menu = false;
-                    draw_ui();
-                } else if (r_menu_coll.contains(par1, par2)) {
-                    show_cover_menu = false;
-                    show_coll_popup = true;
-                    g_coll_input[0] = '\0';
-                    draw_ui();
-                } else if (r_menu_dl_cover.contains(par1, par2)) {
-                    run_cover_download_action();
-                } else {
-                    show_cover_menu = false;
-                    draw_ui();
-                }
-                ptr_down_ms = 0;
-                break;
-            }
             if (r_detail_back.contains(par1, par2)) {
                 show_detail_view = false;
                 draw_ui();
@@ -1109,25 +1174,12 @@ static int main_handler(int type, int par1, int par2) {
                 if (!is_long && r_hero_reload.contains(par1, par2) &&
                     selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()) &&
                     !all_books[selected_book_idx].pending_fast_hash.empty()) {
-                    if (!require_network()) {
-                        ptr_down_ms = 0;
-                        return 0;
-                    }
                     BookItem &bk = all_books[selected_book_idx];
-                    g_dl_book_state = 1;
-                    g_dl_book_pct = 0;
-                    g_dl_book_msg = "Updating book from Google Drive...";
-                    draw_ui();
-                    std::string out_p = safe_local_book_path(bk);
+                    std::string out_p;
                     char msg[128] = "";
-                    int rc = bs_download_book_from_gdrive(
-                        MYLIB_CONFIG_PATH,
-                        bk.pending_fast_hash.c_str(),
-                        bk.title.c_str(),
-                        out_p.c_str(),
-                        on_gdrive_progress,
-                        msg, sizeof(msg));
-                    if (rc == 0) {
+                    if (download_book_with_native_progress(
+                            bk, bk.pending_fast_hash.c_str(), "UPDATE BOOK",
+                            "Updating book from Google Drive...", out_p, msg, sizeof(msg))) {
                         if (!bk.is_local) {
                             bs_register_local_book_file(MYLIB_EXPLORER_DB, bk.id,
                                                         bk.pending_fast_hash.c_str(), out_p.c_str());
@@ -1135,19 +1187,19 @@ static int main_handler(int type, int par1, int par2) {
                         bs_apply_book_file_update(MYLIB_EXPLORER_DB, bk.id,
                                                   bk.fast_hash.c_str(),
                                                   bk.pending_fast_hash.c_str());
-                        g_dl_book_state = 0;
                         load_data();
                         load_betterstats_year(g_stats_year);
                         load_betterstats_month(g_cal_year, g_cal_month);
                         update_category_books();
+                        draw_ui();
                     } else {
-                        g_dl_book_state = 2;
-                        g_dl_book_msg = msg[0] ? msg : "Update failed";
+                        draw_ui();
+                        if (msg[0]) {
+                            Message(ICON_ERROR, "Update Failed", msg, 3500);
+                        }
                     }
-                    draw_ui();
                 } else if (is_long) {
-                    show_cover_menu = true;
-                    draw_ui();
+                    open_native_cover_menu(par1, par2);
                 } else {
                     open_book_idx(selected_book_idx);
                 }
@@ -1308,65 +1360,66 @@ static int main_handler(int type, int par1, int par2) {
             }
             break;
         }
-        // Online-only Redis Sync popup taps
-        if (g_sync_state > 0) {
-            if (g_sync_state == 1) {
-                if (r_sync_opts[0].contains(par1, par2)) {
-                    g_sync_opt_redis = !g_sync_opt_redis;
-                    draw_ui();
-                } else if (r_sync_opts[1].contains(par1, par2)) {
-                    g_sync_opt_cleanup = !g_sync_opt_cleanup;
-                    draw_ui();
-                } else if (r_sync_opts[2].contains(par1, par2)) {
-                    g_sync_opt_progress = !g_sync_opt_progress;
-                    draw_ui();
-                } else if (r_sync_opts[3].contains(par1, par2)) {
-                    g_sync_opt_covers = !g_sync_opt_covers;
-                    draw_ui();
-                } else if (r_sync_cancel.contains(par1, par2)) {
-                    g_sync_state = 0;
-                    draw_ui();
-                } else if (r_sync_primary.contains(par1, par2)) {
-                    int flags = 0;
-                    if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
-                    if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
-                    if (g_sync_opt_progress) flags |= BS_SYNC_FLAG_PROGRESS;
-                    if (g_sync_opt_covers) flags |= BS_SYNC_FLAG_COVERS;
-                    if (flags != 0) {
-                        bool needs_net = (flags & (BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_COVERS)) != 0;
-                        if (needs_net && !require_network()) {
-                            ptr_down_ms = 0;
-                            return 0;
-                        }
-                        g_sync_state = 2;
-                        g_sync_pct = 5;
-                        g_sync_step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
-                        draw_ui();
-
-                        bs_db_fix_result res{};
-                        int rc = bs_db_fix_run_with_flags(
-                            "/mnt/ext1/system/explorer-3/explorer-3.db",
-                            "/mnt/ext1/applications/config/pbdbfixer.json",
-                            "/mnt/ext1",
-                            flags,
-                            on_sync_progress,
-                            &res);
-                        g_sync_ok = (rc == 0 && res.ok);
-                        g_sync_msg = res.message;
-                        g_sync_state = 3;
-                        if (g_sync_ok) {
-                            g_detail_synopsis_id = -1;
-                            load_data();
-                            load_betterstats_year(g_stats_year);
-                            load_betterstats_month(g_cal_year, g_cal_month);
-                            update_category_books();
-                        }
-                        draw_ui();
-                    }
-                }
-            } else if (g_sync_state == 3 && r_sync_primary.contains(par1, par2)) {
+        // Sync & Maintenance options popup taps
+        if (g_sync_state == 1) {
+            if (r_sync_opts[0].contains(par1, par2)) {
+                g_sync_opt_redis = !g_sync_opt_redis;
+                draw_ui();
+            } else if (r_sync_opts[1].contains(par1, par2)) {
+                g_sync_opt_cleanup = !g_sync_opt_cleanup;
+                draw_ui();
+            } else if (r_sync_opts[2].contains(par1, par2)) {
+                g_sync_opt_progress = !g_sync_opt_progress;
+                draw_ui();
+            } else if (r_sync_opts[3].contains(par1, par2)) {
+                g_sync_opt_covers = !g_sync_opt_covers;
+                draw_ui();
+            } else if (r_sync_cancel.contains(par1, par2)) {
                 g_sync_state = 0;
                 draw_ui();
+            } else if (r_sync_primary.contains(par1, par2)) {
+                int flags = 0;
+                if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
+                if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
+                if (g_sync_opt_progress) flags |= BS_SYNC_FLAG_PROGRESS;
+                if (g_sync_opt_covers) flags |= BS_SYNC_FLAG_COVERS;
+                if (flags != 0) {
+                    bool needs_net = (flags & (BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_COVERS)) != 0;
+                    if (needs_net && !require_network()) {
+                        ptr_down_ms = 0;
+                        return 0;
+                    }
+                    g_sync_state = 0;
+                    draw_ui();
+                    OpenProgressbar(
+                        ICON_INFORMATION,
+                        "SYNC & MAINTENANCE",
+                        g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...",
+                        5, nullptr);
+
+                    bs_db_fix_result res{};
+                    int rc = bs_db_fix_run_with_flags(
+                        "/mnt/ext1/system/explorer-3/explorer-3.db",
+                        "/mnt/ext1/applications/config/pbdbfixer.json",
+                        "/mnt/ext1",
+                        flags,
+                        on_sync_progress,
+                        &res);
+                    CloseProgressbar();
+                    bool sync_ok = (rc == 0 && res.ok);
+                    if (sync_ok) {
+                        g_detail_synopsis_id = -1;
+                        load_data();
+                        load_betterstats_year(g_stats_year);
+                        load_betterstats_month(g_cal_year, g_cal_month);
+                        update_category_books();
+                    }
+                    draw_ui();
+                    Message(sync_ok ? ICON_INFORMATION : ICON_ERROR,
+                            sync_ok ? "Sync Complete" : "Sync Failed",
+                            res.message[0] ? res.message : (sync_ok ? "Sync finished." : "Sync failed."),
+                            3500);
+                }
             }
             ptr_down_ms = 0;
             break;
@@ -1433,15 +1486,7 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
-        // Cover action / collection / download-cover popups on Home
-        if (g_cover_dl_state > 0) {
-            if (g_cover_dl_state == 2 && r_cover_dl_ok.contains(par1, par2)) {
-                g_cover_dl_state = 0;
-                draw_ui();
-            }
-            ptr_down_ms = 0;
-            break;
-        }
+        // Collection popup on Home
         if (show_coll_popup) {
             if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
                 show_coll_popup = false;
@@ -1471,25 +1516,6 @@ static int main_handler(int type, int par1, int par2) {
                         break;
                     }
                 }
-            }
-            ptr_down_ms = 0;
-            break;
-        }
-        if (show_cover_menu) {
-            if (r_menu_fav.contains(par1, par2)) {
-                toggle_book_favorite(selected_book_idx);
-                show_cover_menu = false;
-                draw_ui();
-            } else if (r_menu_coll.contains(par1, par2)) {
-                show_cover_menu = false;
-                show_coll_popup = true;
-                g_coll_input[0] = '\0';
-                draw_ui();
-            } else if (r_menu_dl_cover.contains(par1, par2)) {
-                run_cover_download_action();
-            } else {
-                show_cover_menu = false;
-                draw_ui();
             }
             ptr_down_ms = 0;
             break;
@@ -1583,13 +1609,13 @@ static int main_handler(int type, int par1, int par2) {
                     if (r_gal_slots[i].contains(par1, par2) && start + i < static_cast<int>(cat_book_indices.size())) {
                         selected_book_idx = cat_book_indices[start + i];
                         if (is_long) {
-                            show_cover_menu = true;
+                            open_native_cover_menu(par1, par2);
                         } else {
                             g_desc_scroll_line = 0;
                             show_detail_view = true;
                             refresh_if_db_changed();
+                            draw_ui();
                         }
-                        draw_ui();
                         break;
                     }
                 }
@@ -1608,12 +1634,7 @@ static int main_handler(int type, int par1, int par2) {
         ClearTimer(resume_refresh_once);
         free_all_covers();
         clear_mini_covers();
-        if (f_hdr) { CloseFont(f_hdr); f_hdr = nullptr; }
-        if (f_title) { CloseFont(f_title); f_title = nullptr; }
-        if (f_med) { CloseFont(f_med); f_med = nullptr; }
-        if (f_small) { CloseFont(f_small); f_small = nullptr; }
-        if (f_tiny) { CloseFont(f_tiny); f_tiny = nullptr; }
-        if (f_label) { CloseFont(f_label); f_label = nullptr; }
+        close_app_fonts();
         break;
     }
     return 0;

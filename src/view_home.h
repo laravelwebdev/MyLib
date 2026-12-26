@@ -225,9 +225,9 @@ static void draw_ui() {
     SetFont(f_small, BLACK);
     DrawTextRect(W / 2 - 140, py, 280, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 
-    if (g_sync_state > 0) {
+    if (g_sync_state == 1) {
         int pw = std::min(W - 96, 860);
-        int ph = (g_sync_state == 1) ? 502 : ((g_sync_state == 2) ? 268 : 304);
+        int ph = 502;
         int px = (W - pw) / 2;
         int py = (dock_y - ph) / 2;
 
@@ -240,74 +240,44 @@ static void draw_ui() {
         DrawTextRect(px + 38, py + 20, pw - 140, 48, "SYNC & MAINTENANCE", ALIGN_LEFT | VALIGN_MIDDLE);
         DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
 
-        if (g_sync_state == 1) {
-            const char *opt_labels[4] = {
-                "Sync Metadata (Redis)",
-                "Cleanup",
-                "Fix Progress Read",
-                "Download Missing Covers"
-            };
-            const char *opt_tags[4] = {"Online", "Local", "Local", "Online"};
-            bool opt_vals[4] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress, g_sync_opt_covers};
-            int row_h = 72;
-            int ry0 = py + 96;
-            for (int i = 0; i < 4; ++i) {
-                r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
-                if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
-                DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
-                int cb_sz = 32;
-                int cb_x = r_sync_opts[i].x + 16;
-                int cb_y = r_sync_opts[i].y + (row_h - cb_sz) / 2;
-                draw_checkbox(cb_x, cb_y, cb_sz, opt_vals[i]);
-                SetFont(f_small, BLACK);
-                DrawTextRect(cb_x + cb_sz + 18, r_sync_opts[i].y, r_sync_opts[i].w - cb_sz - 148, row_h,
-                             opt_labels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-                SetFont(f_tiny, MGRAY);
-                DrawTextRect(r_sync_opts[i].x + r_sync_opts[i].w - 110, r_sync_opts[i].y, 94, row_h,
-                             opt_tags[i], ALIGN_RIGHT | VALIGN_MIDDLE);
-            }
-
-            int bw = 160, bh = 58, by = py + ph - 82;
-            r_sync_cancel = {px + pw - 38 - bw * 2 - 18, by, bw, bh};
-            r_sync_primary = {px + pw - 38 - bw, by, bw, bh};
-            FillArea(r_sync_cancel.x, by, bw, bh, WHITE);
-            DrawRect(r_sync_cancel.x, by, bw, bh, LGRAY);
+        const char *opt_labels[4] = {
+            "Sync Metadata (Redis)",
+            "Cleanup",
+            "Fix Progress Read",
+            "Download Missing Covers"
+        };
+        const char *opt_tags[4] = {"Online", "Local", "Local", "Online"};
+        bool opt_vals[4] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress, g_sync_opt_covers};
+        int row_h = 72;
+        int ry0 = py + 96;
+        for (int i = 0; i < 4; ++i) {
+            r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
+            if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
+            DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
+            int cb_sz = 32;
+            int cb_x = r_sync_opts[i].x + 16;
+            int cb_y = r_sync_opts[i].y + (row_h - cb_sz) / 2;
+            draw_checkbox(cb_x, cb_y, cb_sz, opt_vals[i]);
             SetFont(f_small, BLACK);
-            DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
-
-            bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress || g_sync_opt_covers;
-            FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
-            SetFont(f_small, any_sel ? WHITE : DGRAY);
-            DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
-        } else if (g_sync_state == 2) {
-            SetFont(f_small, DGRAY);
-            DrawTextRect(px + 44, py + 118, pw - 170, 36, g_sync_step.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-            char ptxt[16];
-            std::snprintf(ptxt, sizeof(ptxt), "%d%%", g_sync_pct);
-            SetFont(f_small, BLACK);
-            DrawTextRect(px + pw - 124, py + 118, 80, 36, ptxt, ALIGN_RIGHT | VALIGN_MIDDLE);
-
-            int bar_x = px + 44, bar_y = py + 178, bar_w = pw - 88, bar_h = 10;
-            FillArea(bar_x, bar_y, bar_w, bar_h, 0xE5E5E5);
-            if (g_sync_pct > 0) {
-                int fw = std::max(10, (bar_w * std::min(100, g_sync_pct)) / 100);
-                FillArea(bar_x, bar_y, fw, bar_h, BLACK);
-            }
-            r_sync_primary = {0, 0, 0, 0};
-            r_sync_cancel = {0, 0, 0, 0};
-        } else if (g_sync_state == 3) {
-            SetFont(f_small, BLACK);
-            DrawTextRect(px + 44, py + 112, pw - 88, 38, g_sync_ok ? "Sync complete." : "Sync failed.", ALIGN_LEFT | VALIGN_MIDDLE);
-            SetFont(f_tiny, DGRAY);
-            DrawTextRect(px + 44, py + 154, pw - 88, 46, g_sync_msg.c_str(), ALIGN_LEFT | DOTS);
-
-            int bw = 160, bh = 58, by = py + ph - 88;
-            r_sync_primary = {px + pw - 44 - bw, by, bw, bh};
-            r_sync_cancel = {0, 0, 0, 0};
-            FillArea(r_sync_primary.x, by, bw, bh, BLACK);
-            SetFont(f_small, WHITE);
-            DrawTextRect(r_sync_primary.x, by, bw, bh, "OK", ALIGN_CENTER | VALIGN_MIDDLE);
+            DrawTextRect(cb_x + cb_sz + 18, r_sync_opts[i].y, r_sync_opts[i].w - cb_sz - 148, row_h,
+                         opt_labels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            SetFont(f_tiny, MGRAY);
+            DrawTextRect(r_sync_opts[i].x + r_sync_opts[i].w - 110, r_sync_opts[i].y, 94, row_h,
+                         opt_tags[i], ALIGN_RIGHT | VALIGN_MIDDLE);
         }
+
+        int bw = 160, bh = 58, by = py + ph - 82;
+        r_sync_cancel = {px + pw - 38 - bw * 2 - 18, by, bw, bh};
+        r_sync_primary = {px + pw - 38 - bw, by, bw, bh};
+        FillArea(r_sync_cancel.x, by, bw, bh, WHITE);
+        DrawRect(r_sync_cancel.x, by, bw, bh, LGRAY);
+        SetFont(f_small, BLACK);
+        DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
+
+        bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress || g_sync_opt_covers;
+        FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
+        SetFont(f_small, any_sel ? WHITE : DGRAY);
+        DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
     }
 
     draw_cover_popups(W, dock_y);

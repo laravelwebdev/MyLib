@@ -2,7 +2,23 @@
 #define MYLIB_INKVIEW_API_H
 
 extern "C" {
-typedef struct ifont_s ifont;
+typedef struct ifont_s {
+    char *name;
+    char *family;
+    int size;
+    unsigned char aa;
+    unsigned char isbold;
+    unsigned char isitalic;
+    unsigned char _r1;
+    unsigned short charset;
+    unsigned short _r2;
+    int color;
+    int height;
+    int linespacing;
+    int baseline;
+    void *fdata;
+} ifont;
+typedef struct iconfig_s iconfig;
 typedef struct ibitmap_s {
     unsigned short width;
     unsigned short height;
@@ -11,7 +27,17 @@ typedef struct ibitmap_s {
     unsigned char data[1];
 } ibitmap;
 
+typedef struct imenu_s {
+    short type;
+    short index;
+    char *text;
+    struct imenu_s *submenu;
+} imenu;
+
 typedef int (*iv_handler)(int type, int par1, int par2);
+typedef void (*iv_dialoghandler)(int button);
+typedef void (*iv_menuhandler)(int index);
+typedef void (*iv_keyboardhandler)(char *text);
 
 void InkViewMain(iv_handler h);
 void CloseApp(void);
@@ -31,6 +57,10 @@ ifont *OpenFont(const char *name, int size, int aa);
 void CloseFont(ifont *font);
 void SetFont(const ifont *font, int color);
 int GetThemeInt(const char *name, int def);
+char *GetThemeString(const char *name, const char *deflt);
+ifont *GetThemeFont(const char *name, const char *deflt);
+iconfig *GetGlobalConfig(void);
+char *ReadString(iconfig *cfg, const char *name, const char *deflt);
 void DrawString(int x, int y, const char *s);
 void DrawTextRect(int x, int y, int w, int h, const char *s, int flags);
 int StringWidth(const char *s);
@@ -50,7 +80,13 @@ void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
 int QueryNetwork(void);
 void Message(int icon, const char *title, const char *text, int timeout);
-typedef void (*iv_keyboardhandler)(char *text);
+int DialogSynchro(int icon, const char *title, const char *text,
+                  const char *button1, const char *button2, const char *button3);
+void OpenProgressbar(int icon, const char *title, const char *text,
+                     int percent, iv_dialoghandler hproc);
+int UpdateProgressbar(const char *text, int percent);
+void CloseProgressbar(void);
+void OpenMenu(imenu *menu, int pos, int x, int y, iv_menuhandler hproc);
 void OpenKeyboard(const char *title, char *buffer, int maxlen, int flags, iv_keyboardhandler hproc);
 
 typedef struct sqlite3 sqlite3;
@@ -79,8 +115,18 @@ static constexpr int SQLITE_DONE = 101;
 static constexpr int SQLITE_NULL = 5;
 #define SQLITE_TRANSIENT ((void (*)(void *))-1)
 
-static constexpr int KBD_NORMAL = 0;
-static constexpr int ICON_WARNING = 3;
+static constexpr int KBD_NORMAL       = 0;
+static constexpr int ICON_INFORMATION = 1;
+static constexpr int ICON_QUESTION    = 2;
+static constexpr int ICON_WARNING     = 3;
+static constexpr int ICON_ERROR       = 4;
+
+static constexpr short ITEM_HEADER    = 1;
+static constexpr short ITEM_ACTIVE    = 2;
+static constexpr short ITEM_INACTIVE  = 3;
+static constexpr short ITEM_SUBMENU   = 5;
+static constexpr short ITEM_SEPARATOR = 6;
+static constexpr short ITEM_BULLET    = 7;
 
 static constexpr int EVT_INIT        = 21;
 static constexpr int EVT_EXIT        = 22;
