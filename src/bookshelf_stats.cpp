@@ -842,12 +842,17 @@ static int main_handler(int type, int par1, int par2) {
         break;
     }
     case EVT_SHOW:
-        dbg_log("EVT_SHOW");
+    case EVT_FOREGROUND:
+        dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
         refresh_if_db_changed();
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
-        dbg_log("EVT_SHOW draw_ui done");
+        dbg_log("EVT_SHOW/EVT_FOREGROUND draw_ui done");
+        break;
+    case EVT_BACKGROUND:
+        g_app_visible = false;
+        ClearTimer(resume_refresh_once);
         break;
     case EVT_REPAINT:
         refresh_if_db_changed();

@@ -333,29 +333,22 @@ static void draw_calendar_page(int W, int dock_y) {
 
 static void draw_year_page(int W, int dock_y) {
     int mx = 56;
-    int hy = 34;
-    char ybuf[16], badge[48];
+    int hy = 40;
+    char ybuf[16], sub[64];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_year_books.year);
-    std::snprintf(badge, sizeof(badge), "%d book%s finished",
-                  g_year_books.total, g_year_books.total == 1 ? "" : "s");
+    std::snprintf(sub, sizeof(sub), "%d book%s finished in %d",
+                  g_year_books.total, g_year_books.total == 1 ? "" : "s", g_year_books.year);
     SetFont(f_title, BLACK);
-    DrawString(mx, hy, ybuf);
-
-    // Subtle right-aligned count pill cleanly left of circular Home button
-    SetFont(f_tiny, DGRAY);
-    int bw = StringWidth(badge) + 32;
-    int bh = 40;
-    int bx = W - mx - 76 - bw;
-    int by = hy + 10;
-    FillArea(bx, by, bw, bh, 0xF5F5F5);
-    DrawRect(bx, by, bw, bh, LGRAY);
-    DrawTextRect(bx, by, bw, bh, badge, ALIGN_CENTER | VALIGN_MIDDLE);
-
-    draw_stats_home_btn(W, hy + 28);
-    DrawLine(mx, hy + 74, W - mx, hy + 74, BLACK);
+    DrawString(mx, hy, "BOOKS FINISHED");
+    SetFont(f_title, MGRAY);
+    DrawTextRect(W - mx - 76 - 160, hy, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+    draw_stats_home_btn(W, hy + 26);
+    SetFont(f_small, MGRAY);
+    DrawString(mx, hy + 60, sub);
+    DrawLine(mx, hy + 106, W - mx, hy + 106, BLACK);
 
     // 12 horizontal month rows matching editorial mockup
-    int ry0 = hy + 96;
+    int ry0 = hy + 126;
     int avail_h = dock_y - ry0 - 62;
     int row_step = avail_h / 12;
     int bar_h = std::max(60, row_step - 18);
@@ -415,16 +408,12 @@ static void draw_overview_page(int W, int dock_y) {
     int cw = W - mx * 2;
     int y = 40;
 
-    // Editorial Header: OVERVIEW   2026  (Home)
-    char ybuf[16];
-    std::snprintf(ybuf, sizeof(ybuf), "%d", g_stats_year);
+    // Editorial Header: OVERVIEW  (Home) — all-time summary, no year label
     SetFont(f_title, BLACK);
     DrawString(mx, y, "OVERVIEW");
-    SetFont(f_title, MGRAY);
-    DrawTextRect(W - mx - 76 - 160, y, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
     draw_stats_home_btn(W, y + 26);
     SetFont(f_small, MGRAY);
-    DrawString(mx, y + 60, "Your reading summary at a glance");
+    DrawString(mx, y + 60, "All-time reading summary at a glance");
     DrawLine(mx, y + 106, W - mx, y + 106, BLACK);
 
     // Minimal borderless 3-KPI strip with vertical hairline dividers

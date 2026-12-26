@@ -92,6 +92,8 @@ static constexpr int EVT_POINTERDOWN = 30;
 static constexpr int EVT_POINTERMOVE = 31;
 static constexpr int EVT_POINTERLONG = 32;
 static constexpr int EVT_REPAINT     = 43;
+static constexpr int EVT_FOREGROUND  = 151;
+static constexpr int EVT_BACKGROUND  = 152;
 
 static constexpr int KEY_PREV  = 0x18;
 static constexpr int KEY_NEXT  = 0x19;
