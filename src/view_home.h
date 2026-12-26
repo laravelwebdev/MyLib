@@ -119,7 +119,7 @@ static void draw_ui() {
         return;
     }
 
-    // NEW HOME (g_page == 0): 4x3 Book Grid with category switcher & 3 circular icon buttons
+    // NEW HOME (g_page == 0): 4x3 Book Grid with fixed-size category title + grouped count pill & 3 circular icon buttons
     int mx = 56;
     int hdr_y = 18;
     int btn_r = 28;
@@ -140,14 +140,20 @@ static void draw_ui() {
     draw_circle_icon_btn(stats_cx, btn_cy, btn_r, 1, false);
     draw_circle_icon_btn(sync_cx, btn_cy, btn_r, 2, false);
 
-    // Left: <  ALL BOOKS ▾  >  (557)
+    // Count pill grouped directly beside the 3 circular icon buttons (matching Year page pill)
     int total_items = static_cast<int>(cat_book_indices.size());
-    char cbuf[24];
-    std::snprintf(cbuf, sizeof(cbuf), "(%d)", total_items);
-    SetFont(f_med, MGRAY);
-    int cnt_w = StringWidth(cbuf);
+    char cbuf[32];
+    std::snprintf(cbuf, sizeof(cbuf), "%d book%s", total_items, total_items == 1 ? "" : "s");
+    SetFont(f_tiny, DGRAY);
+    int pill_w = StringWidth(cbuf) + 32;
+    int pill_h = 40;
+    int pill_x = search_cx - btn_r - 22 - pill_w;
+    int pill_y = btn_cy - pill_h / 2;
+    FillArea(pill_x, pill_y, pill_w, pill_h, 0xF5F5F5);
+    DrawRect(pill_x, pill_y, pill_w, pill_h, LGRAY);
+    DrawTextRect(pill_x, pill_y, pill_w, pill_h, cbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 
-    int max_left_x = search_cx - btn_r - 36;
+    // Left: <  ALL BOOKS ▾  >  (fixed large bold font, truncate with "..." instead of shrinking)
     int left_prev_x = mx - 12;
     r_cat_prev = {left_prev_x, hdr_y, 52, 64};
     draw_chevron_left(left_prev_x + 22, btn_cy, 10, BLACK);
@@ -156,11 +162,10 @@ static void draw_ui() {
         ? ("SEARCH: " + upper_str(g_search_query))
         : upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
     int lbl_x = mx + 46;
-    int max_cat_w = max_left_x - lbl_x - 36 - 48 - cnt_w - 16;
+    int max_left_x = pill_x - 28;
+    int max_cat_w = max_left_x - lbl_x - 36 - 48;
     if (max_cat_w < 140) max_cat_w = 140;
-    SetFont(f_hdr, BLACK);
-    if (StringWidth(cat_label.c_str()) > max_cat_w) SetFont(f_med, BLACK);
-    if (StringWidth(cat_label.c_str()) > max_cat_w) SetFont(f_small, BLACK);
+    SetFont(f_title, BLACK);
     int lw = std::min(max_cat_w, StringWidth(cat_label.c_str()));
     DrawTextRect(lbl_x, hdr_y + 4, max_cat_w, 56, cat_label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
@@ -173,9 +178,6 @@ static void draw_ui() {
     draw_chevron_right(next_x + 18, btn_cy, 10, BLACK);
 
     r_cat_label_btn = {lbl_x - 4, hdr_y, (caret_x + 14) - (lbl_x - 4), 64};
-
-    SetFont(f_med, MGRAY);
-    DrawTextRect(next_x + 48, hdr_y + 4, cnt_w + 16, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
 
     DrawLine(mx, 96, W - mx, 96, LGRAY);
 

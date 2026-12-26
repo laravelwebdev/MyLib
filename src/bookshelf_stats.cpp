@@ -960,12 +960,7 @@ static int main_handler(int type, int par1, int par2) {
                     if (sdx < 0) {
                         g_page = (g_page < 4) ? g_page + 1 : 1;
                     } else {
-                        if (g_page == 1 && selected_book_idx >= 0) {
-                            g_page = 0;
-                            show_detail_view = true;
-                        } else {
-                            g_page = (g_page > 1) ? g_page - 1 : 0;
-                        }
+                        g_page = (g_page > 1) ? g_page - 1 : 4;
                     }
                     refresh_if_db_changed();
                     draw_ui();
@@ -1119,14 +1114,6 @@ static int main_handler(int type, int par1, int par2) {
             }
             if (r_detail_back.contains(par1, par2)) {
                 show_detail_view = false;
-                draw_ui();
-                ptr_down_ms = 0;
-                break;
-            }
-            if (r_detail_stats_btn.contains(par1, par2)) {
-                show_detail_view = false;
-                g_page = 1;
-                refresh_if_db_changed();
                 draw_ui();
                 ptr_down_ms = 0;
                 break;

@@ -213,17 +213,8 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     DrawRect(sx, sy, sw, sh, LGRAY);
 
     SetFont(f_label, DGRAY);
-    DrawTextRect(sx + 32, sy + 14, sw - 200, 48, "BOOK STATS", ALIGN_LEFT | VALIGN_MIDDLE);
-
-    // Rounded badge button matching Search & book count style: More
-    int sb_w = 124, sb_h = 44;
-    int sb_x = sx + sw - 32 - sb_w;
-    int sb_y = sy + 16;
-    r_detail_stats_btn = {sb_x - 8, sb_y - 8, sb_w + 16, sb_h + 16};
-    fill_round_rect(sb_x, sb_y, sb_w, sb_h, 8, WHITE);
-    DrawRect(sb_x, sb_y, sb_w, sb_h, MGRAY);
-    SetFont(f_tiny, DGRAY);
-    DrawTextRect(sb_x, sb_y, sb_w, sb_h, "More", ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(sx + 32, sy + 14, sw - 64, 48, "BOOK STATS", ALIGN_LEFT | VALIGN_MIDDLE);
+    r_detail_stats_btn = {0, 0, 0, 0};
 
     DrawLine(sx + 32, sy + 72, sx + sw - 32, sy + 72, LGRAY);
 

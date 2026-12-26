@@ -246,6 +246,17 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
                         on_icon = b1 || b2 || b3;
                     } else if (kind == 2) {
                         on_icon = arc_hit(u, v);
+                    } else if (kind == 3) {
+                        // Crisp minimalist outline house (Home icon)
+                        bool roof_l = (sdf_segment(u, v, 0.0, -0.36, -0.40, -0.02) <= 0.056);
+                        bool roof_r = (sdf_segment(u, v, 0.0, -0.36,  0.40, -0.02) <= 0.056);
+                        bool wall_l = (sdf_segment(u, v, -0.28, -0.06, -0.28, 0.34) <= 0.054);
+                        bool wall_r = (sdf_segment(u, v,  0.28, -0.06,  0.28, 0.34) <= 0.054);
+                        bool base   = (sdf_segment(u, v, -0.28,  0.34,  0.28, 0.34) <= 0.054);
+                        bool door_l = (sdf_segment(u, v, -0.09,  0.34, -0.09, 0.11) <= 0.044);
+                        bool door_r = (sdf_segment(u, v,  0.09,  0.34,  0.09, 0.11) <= 0.044);
+                        bool door_t = (sdf_segment(u, v, -0.09,  0.11,  0.09, 0.11) <= 0.044);
+                        on_icon = roof_l || roof_r || wall_l || wall_r || base || door_l || door_r || door_t;
                     }
 
                     bool is_black = false;

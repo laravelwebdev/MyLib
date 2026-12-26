@@ -80,11 +80,19 @@ static void draw_books_popup(int W, int dock_y, const char *title,
 
 static void draw_page_dots(int W, int dock_y, int active) {
     int dy = dock_y - 26;
-    int start_x = W / 2 - 48;
-    for (int i = 0; i < 5; ++i) {
+    int start_x = W / 2 - 36;
+    for (int i = 0; i < 4; ++i) {
         int dx = start_x + i * 24;
         DrawCircle(dx, dy, (i == active) ? 6 : 4, (i == active) ? BLACK : 0xCCCCCC);
     }
+}
+
+static void draw_stats_home_btn(int W, int cy) {
+    int btn_r = 28;
+    int cx = W - 56 - btn_r;
+    int pad = 8;
+    r_stats_back = {cx - btn_r - pad, cy - btn_r - pad, (btn_r + pad) * 2, (btn_r + pad) * 2};
+    draw_circle_icon_btn(cx, cy, btn_r, 3, false);
 }
 
 static void draw_streak_page(int W, int dock_y) {
@@ -92,16 +100,15 @@ static void draw_streak_page(int W, int dock_y) {
     int cw = W - mx * 2;
     int y = 40;
 
-    // Editorial header: < STREAK   2026
-    r_stats_back = {0, 12, 110, 88};
-    draw_chevron_left(28, y + 26, 10, MGRAY);
+    // Editorial header: STREAK   2026  (Home)
     char ybuf[16];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_year_stats.year);
-    SetFont(f_hdr, BLACK);
+    SetFont(f_title, BLACK);
     DrawString(mx, y, "STREAK");
-    SetFont(f_med, MGRAY);
-    DrawTextRect(W - mx - 140, y + 6, 140, 44, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
-    DrawLine(mx, y + 66, W - mx, y + 66, BLACK);
+    SetFont(f_title, MGRAY);
+    DrawTextRect(W - mx - 76 - 160, y, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+    draw_stats_home_btn(W, y + 26);
+    DrawLine(mx, y + 72, W - mx, y + 72, BLACK);
 
     // Elevated rounded 2-column KPI header card
     int cy = y + 92;
@@ -216,22 +223,23 @@ static void draw_streak_page(int W, int dock_y) {
     DrawCircle(lx + 14, leg_y + 18, 6, WHITE);
     DrawString(lx + 40, leg_y + 2, "book finished");
 
-    draw_page_dots(W, dock_y, 2);
+    draw_page_dots(W, dock_y, 1);
 }
 
 static void draw_calendar_page(int W, int dock_y) {
-    r_stats_back = {0, 0, 0, 0};
     int mx = 40;
     int hy = 28;
-    r_cal_prev = {mx, hy, 100, 72};
-    r_cal_next = {W - mx - 100, hy, 100, 72};
-    draw_chevron_left(mx + 42, hy + 36, 12, BLACK);
-    draw_chevron_right(W - mx - 42, hy + 36, 12, BLACK);
+    int home_cx = W - 56 - 28;
+    r_cal_prev = {mx, hy, 96, 72};
+    r_cal_next = {home_cx - 28 - 84, hy, 72, 72};
+    draw_chevron_left(mx + 40, hy + 36, 12, BLACK);
+    draw_chevron_right(r_cal_next.x + r_cal_next.w / 2, hy + 36, 12, BLACK);
+    draw_stats_home_btn(W, hy + 36);
 
     char mhdr[64];
     std::snprintf(mhdr, sizeof(mhdr), "%s %d", kMonthUpper[g_cal_stats.month - 1], g_cal_stats.year);
     SetFont(f_title, BLACK);
-    DrawTextRect(mx + 100, hy, W - (mx + 100) * 2, 72, mhdr, ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(mx + 96, hy, r_cal_next.x - (mx + 96) - 8, 72, mhdr, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
 
     // Weekday strip
     int wy = hy + 84;
@@ -307,7 +315,7 @@ static void draw_calendar_page(int W, int dock_y) {
     SetFont(f_tiny, MGRAY);
     DrawTextRect(W - mx - 300, sum_y + 14, 300, 32, "Tap a day for details", ALIGN_RIGHT | VALIGN_MIDDLE);
 
-    draw_page_dots(W, dock_y, 3);
+    draw_page_dots(W, dock_y, 2);
 
     if (g_cal_popup_day >= 1 && g_cal_popup_day <= g_cal_stats.days) {
         const auto &books = g_cal_stats.day_books[g_cal_popup_day - 1];
@@ -324,10 +332,8 @@ static void draw_calendar_page(int W, int dock_y) {
 }
 
 static void draw_year_page(int W, int dock_y) {
-    r_stats_back = {0, 12, 110, 88};
     int mx = 56;
     int hy = 34;
-    draw_chevron_left(28, hy + 26, 10, MGRAY);
     char ybuf[16], badge[48];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_year_books.year);
     std::snprintf(badge, sizeof(badge), "%d book%s finished",
@@ -335,17 +341,18 @@ static void draw_year_page(int W, int dock_y) {
     SetFont(f_title, BLACK);
     DrawString(mx, hy, ybuf);
 
-    // Subtle right-aligned count pill
+    // Subtle right-aligned count pill cleanly left of circular Home button
     SetFont(f_tiny, DGRAY);
     int bw = StringWidth(badge) + 32;
     int bh = 40;
-    int bx = W - mx - bw;
-    int by = hy + 14;
+    int bx = W - mx - 76 - bw;
+    int by = hy + 10;
     FillArea(bx, by, bw, bh, 0xF5F5F5);
     DrawRect(bx, by, bw, bh, LGRAY);
     DrawTextRect(bx, by, bw, bh, badge, ALIGN_CENTER | VALIGN_MIDDLE);
 
-    DrawLine(mx, hy + 72, W - mx, hy + 72, BLACK);
+    draw_stats_home_btn(W, hy + 28);
+    DrawLine(mx, hy + 74, W - mx, hy + 74, BLACK);
 
     // 12 horizontal month rows matching editorial mockup
     int ry0 = hy + 96;
@@ -388,7 +395,7 @@ static void draw_year_page(int W, int dock_y) {
         }
     }
 
-    draw_page_dots(W, dock_y, 4);
+    draw_page_dots(W, dock_y, 3);
 
     if (g_year_popup_month >= 1 && g_year_popup_month <= 12) {
         const auto &books = g_year_books.month_books[g_year_popup_month - 1];
@@ -408,18 +415,17 @@ static void draw_overview_page(int W, int dock_y) {
     int cw = W - mx * 2;
     int y = 40;
 
-    // Editorial Header: < OVERVIEW   2026
-    r_stats_back = {0, 12, 110, 88};
-    draw_chevron_left(28, y + 26, 10, MGRAY);
+    // Editorial Header: OVERVIEW   2026  (Home)
     char ybuf[16];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_stats_year);
-    SetFont(f_hdr, BLACK);
+    SetFont(f_title, BLACK);
     DrawString(mx, y, "OVERVIEW");
-    SetFont(f_med, MGRAY);
-    DrawTextRect(W - mx - 140, y + 6, 140, 44, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+    SetFont(f_title, MGRAY);
+    DrawTextRect(W - mx - 76 - 160, y, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+    draw_stats_home_btn(W, y + 26);
     SetFont(f_small, MGRAY);
-    DrawString(mx, y + 58, "Your reading summary at a glance");
-    DrawLine(mx, y + 104, W - mx, y + 104, BLACK);
+    DrawString(mx, y + 60, "Your reading summary at a glance");
+    DrawLine(mx, y + 106, W - mx, y + 106, BLACK);
 
     // Minimal borderless 3-KPI strip with vertical hairline dividers
     int ky = y + 132;
@@ -521,6 +527,6 @@ static void draw_overview_page(int W, int dock_y) {
     SetFont(f_small, DGRAY);
     DrawTextRect(W - mx - 300, sp_y, 268, 76, sr, ALIGN_RIGHT | VALIGN_MIDDLE);
 
-    draw_page_dots(W, dock_y, 1);
+    draw_page_dots(W, dock_y, 0);
 }
 
