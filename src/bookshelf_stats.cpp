@@ -276,8 +276,14 @@ static std::vector<CatEntry> g_cat_favs;
 static std::vector<CatEntry> g_collections;
 static std::string g_active_cat_key = "ALL BOOKS";
 static std::string g_active_cat_label = "ALL BOOKS";
-static int g_list_kind = 0;    // 1=Genre, 2=Series, 3=Author, 5=Collections
-static int main_handler(int type, int par1, int par2);
+static bool show_filter_menu = false;
+static Rect r_fmenu_box;
+static Rect r_fmenu_rows[16];
+static int g_fmenu_ids[16];
+static int g_fmenu_count = 0;
+static int g_list_kind = 0;    // 0=closed, 1=Genre, 2=Series, 3=Author, 5=Collections
+static int g_catlist_page = 0;
+static Rect r_catlist_rows[12];
 
 // Book detail / collection popup & search state
 static bool show_coll_popup = false;
@@ -838,95 +844,21 @@ static const std::vector<CatEntry> &get_cat_list_by_kind(int kind) {
     return g_cat_status;
 }
 
-static void open_native_category_list(int kind);
-
-static void category_list_handler(int action, int x, int y, int idx, int state) {
-    const auto &list = get_cat_list_by_kind(g_list_kind);
-    int W = ScreenWidth();
-    if (W <= 0 || W > 2000) W = 1264;
-    const int row_h = 92;
-
-    switch (action) {
-    case LIST_PAINT: {
-        if (idx < 0 || idx >= static_cast<int>(list.size())) return;
-        const CatEntry &ce = list[idx];
-        bool sel = (ce.key == g_active_cat_key) || (state != 0);
-        FillArea(x, y, W - x, row_h, sel ? 0xECECEC : WHITE);
-        DrawLine(x + 40, y + row_h - 1, W - 40, y + row_h - 1, 0xEAEAEA);
-
-        char cntb[32];
-        std::snprintf(cntb, sizeof(cntb), "%d book%s", ce.count, ce.count == 1 ? "" : "s");
-        SetFont(f_tiny, MGRAY);
-        int cw = StringWidth(cntb);
-        int right_x = W - 44;
-        draw_chevron_right(right_x - 10, y + row_h / 2, 8, MGRAY);
-        DrawTextRect(right_x - 36 - cw, y, cw, row_h, cntb, ALIGN_RIGHT | VALIGN_MIDDLE);
-
-        SetFont((ce.key == g_active_cat_key) ? f_med : f_small, BLACK);
-        DrawTextRect(x + 40, y, right_x - 56 - cw - (x + 40), row_h,
-                     ce.label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-        break;
-    }
-    case LIST_OPEN: {
-        if (idx < 0 || idx >= static_cast<int>(list.size())) return;
-        const CatEntry &ce = list[idx];
-        g_active_cat_key = ce.key;
-        g_active_cat_label = ce.label;
-        for (size_t ci = 0; ci < categories.size(); ++ci) {
-            if (categories[ci] == g_active_cat_key) { cat_index = static_cast<int>(ci); break; }
-        }
-        gallery_page = 0;
-        shelf_offset = 0;
-        update_category_books();
-        SetEventHandler(main_handler);
-        draw_ui();
-        break;
-    }
-    case LIST_MENU:
-    case LIST_DELETE: {
-        if (g_list_kind == 5 && idx >= 0 && idx < static_cast<int>(list.size())) {
-            std::string col_name = list[idx].label;
-            std::string msg = "Delete collection \"" + col_name + "\"?";
-            int ans = DialogSynchro(ICON_QUESTION, "DELETE COLLECTION", msg.c_str(),
-                                    "Delete", "Cancel", nullptr);
-            if (ans == 1) {
-                delete_collection(col_name);
-                SetEventHandler(main_handler);
-                if (!g_collections.empty()) {
-                    open_native_category_list(5);
-                } else {
-                    draw_ui();
-                }
-            }
-        }
-        break;
-    }
-    case LIST_EXIT:
-        draw_ui();
-        break;
-    default:
-        break;
-    }
-}
-
-static void open_native_category_list(int kind) {
+static void open_category_list_view(int kind) {
     const auto &list = get_cat_list_by_kind(kind);
     if (list.empty()) {
         Message(ICON_INFORMATION, "Filter & Browse", "No items available.", 2000);
         return;
     }
     g_list_kind = kind;
-    const char *title = (kind == 1) ? "GENRES"
-                      : (kind == 2) ? "SERIES"
-                      : (kind == 3) ? "AUTHORS"
-                      : "COLLECTIONS";
-    int cpos = 0;
+    g_catlist_page = 0;
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
-        if (list[i].key == g_active_cat_key) { cpos = i; break; }
+        if (list[i].key == g_active_cat_key) {
+            g_catlist_page = i / 12;
+            break;
+        }
     }
-    int W = ScreenWidth();
-    if (W <= 0 || W > 2000) W = 1264;
-    OpenList(title, nullptr, W, 92, static_cast<int>(list.size()), cpos, category_list_handler);
+    draw_ui();
 }
 
 static void apply_quick_category(const std::string &key, const std::string &label) {
@@ -942,6 +874,7 @@ static void apply_quick_category(const std::string &key, const std::string &labe
 }
 
 static void filter_menu_handler(int index) {
+    show_filter_menu = false;
     if (index >= 100 && index < 100 + static_cast<int>(g_cat_status.size())) {
         const CatEntry &ce = g_cat_status[index - 100];
         apply_quick_category(ce.key, ce.label);
@@ -952,55 +885,16 @@ static void filter_menu_handler(int index) {
             apply_quick_category("FAVORITE", "FAVORITE");
         }
     } else if (index == 201) {
-        open_native_category_list(5);
+        open_category_list_view(5);
     } else if (index == 202) {
-        open_native_category_list(1);
+        open_category_list_view(1);
     } else if (index == 203) {
-        open_native_category_list(2);
+        open_category_list_view(2);
     } else if (index == 204) {
-        open_native_category_list(3);
+        open_category_list_view(3);
+    } else {
+        draw_ui();
     }
-}
-
-static void open_native_filter_menu(int x, int y) {
-    static char s_hdr[] = "FILTER & BROWSE";
-    static char s_lbls[16][80];
-    static imenuex items[20];
-    int n = 0;
-    items[n++] = {ITEM_HEADER, 0, s_hdr, nullptr, nullptr, nullptr, f_label};
-
-    int st_count = std::min(static_cast<int>(g_cat_status.size()), 8);
-    for (int i = 0; i < st_count; ++i) {
-        const CatEntry &ce = g_cat_status[i];
-        bool active = (ce.key == g_active_cat_key);
-        std::snprintf(s_lbls[i], sizeof(s_lbls[i]), "%s%s  (%d)",
-                      active ? "\xe2\x9c\x93 " : "", ce.label.c_str(), ce.count);
-        items[n++] = {ITEM_ACTIVE, static_cast<short>(100 + i), s_lbls[i], nullptr, nullptr, nullptr, f_small};
-    }
-
-    items[n++] = {ITEM_SEPARATOR, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
-
-    int fav_cnt = g_cat_favs.empty() ? 0 : g_cat_favs[0].count;
-    bool fav_act = (g_active_cat_key == "FAVORITE");
-    std::snprintf(s_lbls[8], sizeof(s_lbls[8]), "%sFavorites  (%d)", fav_act ? "\xe2\x9c\x93 " : "", fav_cnt);
-    items[n++] = {ITEM_ACTIVE, 200, s_lbls[8], nullptr, nullptr, nullptr, f_small};
-
-    std::snprintf(s_lbls[9], sizeof(s_lbls[9]), "Collections  (%zu)  >", g_collections.size());
-    items[n++] = {ITEM_ACTIVE, 201, s_lbls[9], nullptr, nullptr, nullptr, f_small};
-
-    items[n++] = {ITEM_SEPARATOR, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
-
-    std::snprintf(s_lbls[10], sizeof(s_lbls[10]), "Genre  (%zu)  >", g_cat_genre.size());
-    items[n++] = {ITEM_ACTIVE, 202, s_lbls[10], nullptr, nullptr, nullptr, f_small};
-
-    std::snprintf(s_lbls[11], sizeof(s_lbls[11]), "Series  (%zu)  >", g_cat_series.size());
-    items[n++] = {ITEM_ACTIVE, 203, s_lbls[11], nullptr, nullptr, nullptr, f_small};
-
-    std::snprintf(s_lbls[12], sizeof(s_lbls[12]), "Author  (%zu)  >", g_cat_authors.size());
-    items[n++] = {ITEM_ACTIVE, 204, s_lbls[12], nullptr, nullptr, nullptr, f_small};
-
-    items[n] = {0, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
-    OpenMenuEx(items, 0, x, y, filter_menu_handler);
 }
 
 static void redraw_detail_desc_partial() {
@@ -1125,6 +1019,12 @@ static int main_handler(int type, int par1, int par2) {
             if (g_sync_state == 1) {
                 g_sync_state = 0;
                 draw_ui();
+            } else if (show_filter_menu) {
+                show_filter_menu = false;
+                draw_ui();
+            } else if (g_list_kind != 0) {
+                g_list_kind = 0;
+                draw_ui();
             } else if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
                 g_cal_popup_day = 0;
                 g_year_popup_month = 0;
@@ -1145,7 +1045,12 @@ static int main_handler(int type, int par1, int par2) {
                 OpenBook("/ebrmain/bin/bookshelf.app", "", 0);
             }
         } else if (par1 == KEY_PREV || par1 == KEY_LEFT) {
-            if (show_gallery_view) {
+            if (g_list_kind != 0) {
+                if (g_catlist_page > 0) {
+                    --g_catlist_page;
+                    draw_ui();
+                }
+            } else if (show_gallery_view) {
                 if (gallery_page > 0) {
                     --gallery_page;
                     draw_ui();
@@ -1155,7 +1060,14 @@ static int main_handler(int type, int par1, int par2) {
                 draw_ui();
             }
         } else if (par1 == KEY_NEXT || par1 == KEY_RIGHT) {
-            if (show_gallery_view) {
+            if (g_list_kind != 0) {
+                const auto &list = get_cat_list_by_kind(g_list_kind);
+                int tp = std::max(1, static_cast<int>((list.size() + 11) / 12));
+                if (g_catlist_page + 1 < tp) {
+                    ++g_catlist_page;
+                    draw_ui();
+                }
+            } else if (show_gallery_view) {
                 int total_pages = std::max(1, (static_cast<int>(cat_book_indices.size()) + 11) / 12);
                 if (gallery_page + 1 < total_pages) {
                     ++gallery_page;
@@ -1199,8 +1111,8 @@ static int main_handler(int type, int par1, int par2) {
             break;
         }
         // Horizontal swipe navigation between Home (0), Overview (1), Streak (2), Calendar (3), Year (4)
-        if (!show_gallery_view && !show_detail_view && g_sync_state == 0 &&
-            g_cal_popup_day == 0 && g_year_popup_month == 0) {
+        if (!show_gallery_view && !show_detail_view && !show_filter_menu && g_list_kind == 0 &&
+            g_sync_state == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0) {
             int end_x = par1;
             int end_y = par2;
             if (end_x == ptr_down_x && ptr_last_x != ptr_down_x) {
@@ -1552,6 +1464,78 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
+        // Full-screen Category List view (Genres / Series / Authors / Collections)
+        if (g_list_kind != 0) {
+            const auto &list = get_cat_list_by_kind(g_list_kind);
+            int total_items = static_cast<int>(list.size());
+            int total_pages = std::max(1, (total_items + 11) / 12);
+            int end_x = (par1 == ptr_down_x && ptr_last_x != ptr_down_x) ? ptr_last_x : par1;
+            int end_y = (par2 == ptr_down_y && ptr_last_y != ptr_down_y) ? ptr_last_y : par2;
+            int sdx = end_x - ptr_down_x;
+            int sdy = end_y - ptr_down_y;
+            if (std::abs(sdx) >= 80 && std::abs(sdx) * 10 > std::abs(sdy) * 12) {
+                if (sdx < 0 && g_catlist_page + 1 < total_pages) { ++g_catlist_page; draw_ui(); }
+                else if (sdx > 0 && g_catlist_page > 0) { --g_catlist_page; draw_ui(); }
+                ptr_down_ms = 0;
+                break;
+            }
+            if (r_view_close.contains(par1, par2)) {
+                g_list_kind = 0;
+                draw_ui();
+            } else if (r_gal_prev.contains(par1, par2) && g_catlist_page > 0) {
+                --g_catlist_page;
+                draw_ui();
+            } else if (r_gal_next.contains(par1, par2) && g_catlist_page + 1 < total_pages) {
+                ++g_catlist_page;
+                draw_ui();
+            } else {
+                bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
+                int start = g_catlist_page * 12;
+                for (int i = 0; i < 12; ++i) {
+                    if (r_catlist_rows[i].contains(par1, par2) && start + i < total_items) {
+                        const CatEntry ce = list[start + i];
+                        if (is_long && g_list_kind == 5) {
+                            std::string msg = "Delete collection \"" + ce.label + "\"?";
+                            int ans = DialogSynchro(ICON_QUESTION, "DELETE COLLECTION", msg.c_str(),
+                                                    "Delete", "Cancel", nullptr);
+                            if (ans == 1) {
+                                delete_collection(ce.label);
+                                if (g_collections.empty()) g_list_kind = 0;
+                            }
+                            draw_ui();
+                        } else {
+                            g_list_kind = 0;
+                            apply_quick_category(ce.key, ce.label);
+                        }
+                        break;
+                    }
+                }
+            }
+            ptr_down_ms = 0;
+            break;
+        }
+        // Anchored Filter & Browse dropdown taps
+        if (show_filter_menu) {
+            if (!r_fmenu_box.contains(par1, par2)) {
+                show_filter_menu = false;
+                draw_ui();
+            } else {
+                bool hit = false;
+                for (int i = 0; i < g_fmenu_count; ++i) {
+                    if (r_fmenu_rows[i].contains(par1, par2)) {
+                        filter_menu_handler(g_fmenu_ids[i]);
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) {
+                    show_filter_menu = false;
+                    draw_ui();
+                }
+            }
+            ptr_down_ms = 0;
+            break;
+        }
         // Collection popup on Home
         if (show_coll_popup) {
             if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
@@ -1615,7 +1599,8 @@ static int main_handler(int type, int par1, int par2) {
             g_sync_state = 1;
             draw_ui();
         } else if (r_cat_label_btn.contains(par1, par2)) {
-            open_native_filter_menu(r_cat_label_btn.x, r_cat_label_btn.y + r_cat_label_btn.h + 4);
+            show_filter_menu = true;
+            draw_ui();
         } else if (r_cat_prev.contains(par1, par2)) {
             if (!categories.empty()) {
                 cat_index = (cat_index - 1 + static_cast<int>(categories.size())) % static_cast<int>(categories.size());

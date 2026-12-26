@@ -37,18 +37,7 @@ typedef struct imenu_s {
 typedef int (*iv_handler)(int type, int par1, int par2);
 typedef void (*iv_dialoghandler)(int button);
 typedef void (*iv_menuhandler)(int index);
-typedef void (*iv_listhandler)(int action, int x, int y, int idx, int state);
 typedef void (*iv_keyboardhandler)(char *text);
-
-typedef struct imenuex_s {
-    short type;
-    short index;
-    char *text;
-    struct imenuex_s *submenu;
-    ibitmap *icon;
-    void *reserved;
-    const ifont *font;
-} imenuex;
 
 void InkViewMain(iv_handler h);
 void CloseApp(void);
@@ -62,7 +51,6 @@ int GetBatteryPower(void);
 void ClearScreen(void);
 void FillArea(int x, int y, int w, int h, int color);
 void DrawRect(int x, int y, int w, int h, int color);
-void DrawRectRound(int x, int y, int w, int h, int radius, int color);
 void DrawLine(int x1, int y1, int x2, int y2, int color);
 void DrawCircle(int x, int y, int r, int color);
 ifont *OpenFont(const char *name, int size, int aa);
@@ -90,7 +78,6 @@ void SoftUpdate(void);
 void PartialUpdate(int x, int y, int w, int h);
 void ShowHourglass(void);
 void HideHourglass(void);
-iv_handler SetEventHandler(iv_handler hproc);
 void SetHardTimer(const char *name, void (*proc)(void), int ms);
 void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
@@ -103,9 +90,6 @@ void OpenProgressbar(int icon, const char *title, const char *text,
 int UpdateProgressbar(const char *text, int percent);
 void CloseProgressbar(void);
 void OpenMenu(imenu *menu, int pos, int x, int y, iv_menuhandler hproc);
-void OpenMenuEx(imenuex *menu, int pos, int x, int y, iv_menuhandler hproc);
-void OpenList(const char *title, const ibitmap *background, int itemw, int itemh,
-              int itemcount, int cpos, iv_listhandler hproc);
 void OpenKeyboard(const char *title, char *buffer, int maxlen, int flags, iv_keyboardhandler hproc);
 
 typedef struct sqlite3 sqlite3;
@@ -146,15 +130,6 @@ static constexpr short ITEM_INACTIVE  = 3;
 static constexpr short ITEM_SUBMENU   = 5;
 static constexpr short ITEM_SEPARATOR = 6;
 static constexpr short ITEM_BULLET    = 7;
-
-static constexpr int LIST_BEGINPAINT  = 1;
-static constexpr int LIST_PAINT       = 2;
-static constexpr int LIST_ENDPAINT    = 3;
-static constexpr int LIST_OPEN        = 4;
-static constexpr int LIST_MENU        = 5;
-static constexpr int LIST_DELETE      = 6;
-static constexpr int LIST_EXIT        = 7;
-static constexpr int LIST_POINTER     = 9;
 
 static constexpr int EVT_INIT        = 21;
 static constexpr int EVT_EXIT        = 22;
