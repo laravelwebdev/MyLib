@@ -530,8 +530,8 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
     easy_setopt(curl, OPT_POSTFIELDS, post_body);
     easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
     easy_setopt(curl, OPT_WRITEDATA, &buf);
-    easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
-    easy_setopt(curl, OPT_TIMEOUT, 25L);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 15L);
+    easy_setopt(curl, OPT_TIMEOUT, 60L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
 
@@ -549,7 +549,11 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
 
 static char *fetch_upstash_hgetall(const char *url, const char *token)
 {
-    return upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
+    char *resp = upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
+    if (!resp) {
+        resp = upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
+    }
+    return resp;
 }
 
 /* ─── SQLite DB operations (mirrors PBDBFixer database.rs) ───────────────── */
@@ -1335,7 +1339,7 @@ static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
 static void sync_readstat_with_redis(const char *url, const char *token,
                                      bs_db_fix_progress_cb cb)
 {
-    report_prog(cb, 95, "Syncing reading stats with Redis...");
+    report_prog(cb, 97, "Syncing reading stats with Redis...");
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
     char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
 
@@ -1377,6 +1381,7 @@ static void sync_readstat_with_redis(const char *url, const char *token,
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
 
     int s_ok = 0, b_ok = 0;
+    char *s_cmd = NULL, *b_cmd = NULL;
     if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         const char *merge_sessions_sql =
             "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
@@ -1417,26 +1422,27 @@ static void sync_readstat_with_redis(const char *url, const char *token,
 
         s_ok = merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql);
         b_ok = merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql);
-        sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL);
+        /* Build push snapshots inside the same write transaction to prevent daemon interleaving. */
+        if (s_ok) {
+            push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:sessions",
+                "SELECT IFNULL(json_group_array(json_object("
+                "  'start_time',start_time,'end_time',end_time,"
+                "  'active_seconds',active_seconds,'pages_start',pages_start,"
+                "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;", &s_cmd);
+        }
+        if (b_ok) {
+            push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:books",
+                "SELECT IFNULL(json_group_array(json_object("
+                "  'title',title,'author',author,'cover',cover,"
+                "  'cpage',cpage,'npage',npage,'completed',completed,"
+                "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;", &b_cmd);
+        }
+        if (sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+            sqlite3_exec(sdb, "ROLLBACK", NULL, NULL, NULL);
+        }
     }
     free(s_resp);
     free(b_resp);
-
-    char *s_cmd = NULL, *b_cmd = NULL;
-    if (s_ok) {
-        push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:sessions",
-            "SELECT IFNULL(json_group_array(json_object("
-            "  'start_time',start_time,'end_time',end_time,"
-            "  'active_seconds',active_seconds,'pages_start',pages_start,"
-            "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;", &s_cmd);
-    }
-    if (b_ok) {
-        push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:books",
-            "SELECT IFNULL(json_group_array(json_object("
-            "  'title',title,'author',author,'cover',cover,"
-            "  'cpage',cpage,'npage',npage,'completed',completed,"
-            "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;", &b_cmd);
-    }
 
     sqlite3_close(sdb);
 
@@ -1493,7 +1499,7 @@ static int download_missing_covers_batch(const fixer_book_list *books,
         char step[96];
         snprintf(step, sizeof(step), "Downloading cover %d/%d...",
                  done_count, total_missing);
-        report_prog(cb, 94 + (done_count * 5) / total_missing, step);
+        report_prog(cb, 90 + (done_count * 6) / total_missing, step);
         if (download_url_to_file(b->cover_image, out_path)) {
             downloaded++;
         }
@@ -1605,7 +1611,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             return -1;
         }
 
-        report_prog(cb, 10, "Reading Redis config...");
+        report_prog(cb, 10, "Reading configuration...");
         char *cfg_json = NULL;
         size_t cfg_sz = 0;
         if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
@@ -1630,7 +1636,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         free(cfg_json);
 
         /* Online-only: fetch directly from Upstash Redis (no offline cache fallback). */
-        report_prog(cb, 25, "Connecting to Upstash Redis...");
+        report_prog(cb, 22, "Connecting to Redis...");
         char *resp = fetch_upstash_hgetall(url, token);
         if (!resp) {
             sqlite3_close(mem);
@@ -1638,7 +1644,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             return -1;
         }
 
-        report_prog(cb, 50, "Parsing metadata from Redis...");
+        report_prog(cb, 40, "Downloading metadata from Redis...");
         if (!parse_redis_hgetall_json(mem, resp, &books) || books.count == 0) {
             free_book_list(&books);
             free(resp);
@@ -1653,7 +1659,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
 
     /* Back up and modify explorer-3.db only when DB operations are requested. */
     if (do_redis || do_cleanup || do_progress) {
-        report_prog(cb, 65, "Backing up explorer-3.db...");
+        report_prog(cb, 55, "Backing up library database...");
         char backup_path[1024];
         int bn = snprintf(backup_path, sizeof(backup_path), "%s.pbdbfixer-bak",
                           explorer_path);
@@ -1685,18 +1691,18 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
 
         int tx_ok = 1;
         if (do_redis) {
-            report_prog(cb, 80, "Syncing metadata & genres...");
+            report_prog(cb, 68, "Syncing book metadata & genres...");
             tx_ok = sync_json_to_db(db, &books, out);
             if (tx_ok) {
                 out->books_synced = sync_sort_fields(db);
             }
         }
         if (tx_ok && do_cleanup) {
-            report_prog(cb, 88, "Cleaning ghost books...");
+            report_prog(cb, 78, "Cleaning ghost books...");
             out->ghost_books_cleaned = remove_ghost_books(db);
         }
         if (tx_ok && do_progress) {
-            report_prog(cb, 92, "Fixing read progress...");
+            report_prog(cb, 86, "Fixing reading progress...");
             int fixed = 0;
             fixed += restore_progress_from_readstat(db);
             if (sqlite3_exec(db,
@@ -1748,12 +1754,38 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     if (do_redis) {
         sync_readstat_with_redis(url, token, cb);
     }
-    report_prog(cb, 100, "Sync complete!");
+    report_prog(cb, 100, "Sync complete.");
 
-    snprintf(out->message, sizeof(out->message),
-             "Upd:%d Ghost:%d Prog:%d Cov:%d",
-             out->books_updated, out->ghost_books_cleaned,
-             out->progress_fixed, out->covers_downloaded);
+    {
+        char *p = out->message;
+        size_t rem = sizeof(out->message);
+        int wrote = 0;
+        if (do_redis) {
+            int n = snprintf(p, rem, "Books updated: %d\n", out->books_updated);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+        }
+        if (do_cleanup) {
+            int n = snprintf(p, rem, "Ghost books removed: %d\n", out->ghost_books_cleaned);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            if (out->system_folders_cleaned > 0) {
+                n = snprintf(p, rem, "Temp folders cleaned: %d\n", out->system_folders_cleaned);
+                if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            }
+        }
+        if (do_progress) {
+            int n = snprintf(p, rem, "Reading progress fixed: %d\n", out->progress_fixed);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+        }
+        if (do_covers) {
+            int n = snprintf(p, rem, "Covers downloaded: %d\n", out->covers_downloaded);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+        }
+        if (wrote > 0 && p > out->message && p[-1] == '\n') {
+            p[-1] = '\0';
+        } else if (wrote == 0) {
+            set_msg(out, "Sync finished with no changes.");
+        }
+    }
     return 0;
 }
 
@@ -1825,29 +1857,79 @@ static int download_url_to_file(const char *url, const char *out_path)
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
 
-    /* Convert JPEG/non-PNG buffers to a real PNG so stock PocketBook can read it */
-    int is_png = (buf.size >= 8 &&
-                  (unsigned char)buf.data[0] == 0x89 &&
-                  buf.data[1] == 'P' && buf.data[2] == 'N' && buf.data[3] == 'G');
+    /* Always decode JPEG & PNG to 8-bit grayscale (compositing alpha on white).
+       Preserve original aspect ratio without cropping; only downscale if taller than 656px. */
     int ok = 0;
-    if (!is_png) {
-        int iw = 0, ih = 0, ic = 0;
-        unsigned char *pixels = stbi_load_from_memory(
-            (const unsigned char *)buf.data, (int)buf.size, &iw, &ih, &ic, 1);
-        if (pixels && iw > 0 && ih > 0) {
-            ok = stbi_write_png(tmp, iw, ih, 1, pixels, iw);
-            stbi_image_free(pixels);
+    int iw = 0, ih = 0, ic = 0;
+    unsigned char *ga = stbi_load_from_memory(
+        (const unsigned char *)buf.data, (int)buf.size, &iw, &ih, &ic, 2);
+    if (ga && iw > 0 && ih > 0) {
+        size_t npix = (size_t)iw * (size_t)ih;
+        unsigned char *gray = (unsigned char *)malloc(npix);
+        if (gray) {
+            size_t pi;
+            for (pi = 0; pi < npix; ++pi) {
+                unsigned int g = ga[pi * 2];
+                unsigned int a = ga[pi * 2 + 1];
+                gray[pi] = (unsigned char)((g * a + 255U * (255U - a) + 127U) / 255U);
+            }
+            const int max_h = 656;
+            if (ih <= max_h) {
+                ok = stbi_write_png(tmp, iw, ih, 1, gray, iw);
+            } else {
+                int dst_h = max_h;
+                int dst_w = (int)(((long long)iw * dst_h + ih / 2) / ih);
+                if (dst_w < 1) dst_w = 1;
+                unsigned char *dst = (unsigned char *)malloc((size_t)dst_w * (size_t)dst_h);
+                if (dst) {
+                    int dy, dx;
+                    for (dy = 0; dy < dst_h; ++dy) {
+                        int sy_fp = (int)(((long long)dy * ih * 256) / dst_h);
+                        int sy0 = sy_fp >> 8;
+                        int fy = sy_fp & 255;
+                        int sy1;
+                        const unsigned char *row0;
+                        const unsigned char *row1;
+                        unsigned char *drow;
+                        if (sy0 >= ih) sy0 = ih - 1;
+                        sy1 = (sy0 + 1 < ih) ? sy0 + 1 : sy0;
+                        row0 = gray + (size_t)sy0 * (size_t)iw;
+                        row1 = gray + (size_t)sy1 * (size_t)iw;
+                        drow = dst + (size_t)dy * (size_t)dst_w;
+                        for (dx = 0; dx < dst_w; ++dx) {
+                            int sx_fp = (int)(((long long)dx * iw * 256) / dst_w);
+                            int sx0 = sx_fp >> 8;
+                            int fx = sx_fp & 255;
+                            int sx1, top, bot;
+                            if (sx0 >= iw) sx0 = iw - 1;
+                            sx1 = (sx0 + 1 < iw) ? sx0 + 1 : sx0;
+                            top = row0[sx0] * (256 - fx) + row0[sx1] * fx;
+                            bot = row1[sx0] * (256 - fx) + row1[sx1] * fx;
+                            drow[dx] = (unsigned char)((top * (256 - fy) + bot * fy) >> 16);
+                        }
+                    }
+                    ok = stbi_write_png(tmp, dst_w, dst_h, 1, dst, dst_w);
+                    free(dst);
+                }
+            }
+            free(gray);
         }
-        free(buf.data);
+        stbi_image_free(ga);
     } else {
-        FILE *fp = fopen(tmp, "wb");
-        if (fp) {
-            size_t wr = fwrite(buf.data, 1, buf.size, fp);
-            fclose(fp);
-            ok = (wr == buf.size);
+        /* Rare fallback: keep valid PNG bytes if stb could not decode it. */
+        int is_png = (buf.size >= 8 &&
+                      (unsigned char)buf.data[0] == 0x89 &&
+                      buf.data[1] == 'P' && buf.data[2] == 'N' && buf.data[3] == 'G');
+        if (is_png) {
+            FILE *fp = fopen(tmp, "wb");
+            if (fp) {
+                size_t wr = fwrite(buf.data, 1, buf.size, fp);
+                fclose(fp);
+                ok = (wr == buf.size);
+            }
         }
-        free(buf.data);
     }
+    free(buf.data);
     if (!ok) {
         unlink(tmp);
         return 0;

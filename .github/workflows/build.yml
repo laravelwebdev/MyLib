@@ -30,9 +30,11 @@ jobs:
 
       - name: Fetch stb_image headers
         run: |
-          mkdir -p /tmp/stb
-          curl -sSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o /tmp/stb/stb_image.h
-          curl -sSL https://raw.githubusercontent.com/nothings/stb/master/stb_image_write.h -o /tmp/stb/stb_image_write.h
+          rm -rf /tmp/stb
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/nothings/stb.git /tmp/stb
+          git -C /tmp/stb sparse-checkout set --no-cone /stb_image.h /stb_image_write.h
+          ! head -n 5 /tmp/stb/stb_image.h | grep -q '<?xml'
+          ! head -n 5 /tmp/stb/stb_image_write.h | grep -q '<?xml'
 
       - name: Build MyLib.app
         run: |
