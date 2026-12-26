@@ -1851,29 +1851,89 @@ static int download_url_to_file(const char *url, const char *out_path)
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
 
-    /* Convert JPEG/non-PNG buffers to a real PNG so stock PocketBook can read it */
-    int is_png = (buf.size >= 8 &&
-                  (unsigned char)buf.data[0] == 0x89 &&
-                  buf.data[1] == 'P' && buf.data[2] == 'N' && buf.data[3] == 'G');
+    /* Always decode JPEG & PNG to 8-bit grayscale (compositing alpha on white)
+       and center-crop/resize to standard PocketBook 436x656 (2:3) cover size. */
     int ok = 0;
-    if (!is_png) {
-        int iw = 0, ih = 0, ic = 0;
-        unsigned char *pixels = stbi_load_from_memory(
-            (const unsigned char *)buf.data, (int)buf.size, &iw, &ih, &ic, 1);
-        if (pixels && iw > 0 && ih > 0) {
-            ok = stbi_write_png(tmp, iw, ih, 1, pixels, iw);
-            stbi_image_free(pixels);
+    int iw = 0, ih = 0, ic = 0;
+    unsigned char *ga = stbi_load_from_memory(
+        (const unsigned char *)buf.data, (int)buf.size, &iw, &ih, &ic, 2);
+    if (ga && iw > 0 && ih > 0) {
+        size_t npix = (size_t)iw * (size_t)ih;
+        unsigned char *gray = (unsigned char *)malloc(npix);
+        if (gray) {
+            size_t pi;
+            for (pi = 0; pi < npix; ++pi) {
+                unsigned int g = ga[pi * 2];
+                unsigned int a = ga[pi * 2 + 1];
+                gray[pi] = (unsigned char)((g * a + 255U * (255U - a) + 127U) / 255U);
+            }
+            const int dst_w = 436;
+            const int dst_h = 656;
+            if (iw == dst_w && ih == dst_h) {
+                ok = stbi_write_png(tmp, dst_w, dst_h, 1, gray, dst_w);
+            } else {
+                int crop_x = 0, crop_y = 0, crop_w = iw, crop_h = ih;
+                long long lhs = (long long)iw * dst_h;
+                long long rhs = (long long)ih * dst_w;
+                if (lhs > rhs) {
+                    crop_w = (int)(rhs / dst_h);
+                    if (crop_w < 1) crop_w = 1;
+                    crop_x = (iw - crop_w) / 2;
+                } else if (lhs < rhs) {
+                    crop_h = (int)(lhs / dst_w);
+                    if (crop_h < 1) crop_h = 1;
+                    crop_y = (ih - crop_h) / 2;
+                }
+                unsigned char *dst = (unsigned char *)malloc((size_t)dst_w * (size_t)dst_h);
+                if (dst) {
+                    int dy, dx;
+                    for (dy = 0; dy < dst_h; ++dy) {
+                        int sy_fp = crop_y * 256 + (int)(((long long)dy * crop_h * 256) / dst_h);
+                        int sy0 = sy_fp >> 8;
+                        int fy = sy_fp & 255;
+                        int sy1;
+                        const unsigned char *row0;
+                        const unsigned char *row1;
+                        unsigned char *drow;
+                        if (sy0 >= ih) sy0 = ih - 1;
+                        sy1 = (sy0 + 1 < ih) ? sy0 + 1 : sy0;
+                        row0 = gray + (size_t)sy0 * (size_t)iw;
+                        row1 = gray + (size_t)sy1 * (size_t)iw;
+                        drow = dst + (size_t)dy * (size_t)dst_w;
+                        for (dx = 0; dx < dst_w; ++dx) {
+                            int sx_fp = crop_x * 256 + (int)(((long long)dx * crop_w * 256) / dst_w);
+                            int sx0 = sx_fp >> 8;
+                            int fx = sx_fp & 255;
+                            int sx1, top, bot;
+                            if (sx0 >= iw) sx0 = iw - 1;
+                            sx1 = (sx0 + 1 < iw) ? sx0 + 1 : sx0;
+                            top = row0[sx0] * (256 - fx) + row0[sx1] * fx;
+                            bot = row1[sx0] * (256 - fx) + row1[sx1] * fx;
+                            drow[dx] = (unsigned char)((top * (256 - fy) + bot * fy) >> 16);
+                        }
+                    }
+                    ok = stbi_write_png(tmp, dst_w, dst_h, 1, dst, dst_w);
+                    free(dst);
+                }
+            }
+            free(gray);
         }
-        free(buf.data);
+        stbi_image_free(ga);
     } else {
-        FILE *fp = fopen(tmp, "wb");
-        if (fp) {
-            size_t wr = fwrite(buf.data, 1, buf.size, fp);
-            fclose(fp);
-            ok = (wr == buf.size);
+        /* Rare fallback: keep valid PNG bytes if stb could not decode it. */
+        int is_png = (buf.size >= 8 &&
+                      (unsigned char)buf.data[0] == 0x89 &&
+                      buf.data[1] == 'P' && buf.data[2] == 'N' && buf.data[3] == 'G');
+        if (is_png) {
+            FILE *fp = fopen(tmp, "wb");
+            if (fp) {
+                size_t wr = fwrite(buf.data, 1, buf.size, fp);
+                fclose(fp);
+                ok = (wr == buf.size);
+            }
         }
-        free(buf.data);
     }
+    free(buf.data);
     if (!ok) {
         unlink(tmp);
         return 0;

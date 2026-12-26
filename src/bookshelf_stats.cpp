@@ -277,10 +277,12 @@ static std::vector<CatEntry> g_collections;
 static std::string g_active_cat_key = "ALL BOOKS";
 static std::string g_active_cat_label = "ALL BOOKS";
 static bool show_filter_menu = false;
-static Rect r_fmenu_box;
-static Rect r_fmenu_rows[16];
-static int g_fmenu_ids[16];
-static int g_fmenu_count = 0;
+static int g_sort_mode = 0;    // 0=Last Read, 1=Added, 2=Title A-Z, 3=Author
+static int g_fhub_sort_lbl_y = 0;
+static Rect r_fhub_close, r_fhub_search, r_fhub_search_clear;
+static Rect r_fhub_status[6];
+static Rect r_fhub_lib[4];
+static Rect r_fhub_sort[4];
 static int g_list_kind = 0;    // 0=closed, 1=Genre, 2=Series, 3=Author, 5=Collections
 static int g_catlist_page = 0;
 static Rect r_catlist_rows[12];
@@ -434,20 +436,31 @@ static void update_category_books() {
             cat_book_indices.push_back(i);
         }
     }
-    if (cat == "RECENTLY ADDED") {
+    if (is_series) {
+        std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
+            return all_books[a].num_in_series < all_books[b].num_in_series;
+        });
+    } else if (g_sort_mode == 1 || cat == "RECENTLY ADDED") {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
             if (all_books[a].ts_added != all_books[b].ts_added) {
                 return all_books[a].ts_added > all_books[b].ts_added;
             }
             return all_books[a].id > all_books[b].id;
         });
-    } else if (cat == "RECENTLY READ" || cat == "READING" || cat == "FINISHED") {
+    } else if (g_sort_mode == 2) {
+        std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
+            return trim_lower(clean_title(all_books[a].title)) < trim_lower(clean_title(all_books[b].title));
+        });
+    } else if (g_sort_mode == 3) {
+        std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
+            std::string aa = trim_lower(all_books[a].author);
+            std::string ba = trim_lower(all_books[b].author);
+            if (aa != ba) return aa < ba;
+            return trim_lower(clean_title(all_books[a].title)) < trim_lower(clean_title(all_books[b].title));
+        });
+    } else {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
             return all_books[a].opentime > all_books[b].opentime;
-        });
-    } else if (is_series) {
-        std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
-            return all_books[a].num_in_series < all_books[b].num_in_series;
         });
     }
     if (shelf_offset >= static_cast<int>(cat_book_indices.size())) shelf_offset = 0;
@@ -878,30 +891,6 @@ static void apply_quick_category(const std::string &key, const std::string &labe
     draw_ui();
 }
 
-static void filter_menu_handler(int index) {
-    show_filter_menu = false;
-    if (index >= 100 && index < 100 + static_cast<int>(g_cat_status.size())) {
-        const CatEntry &ce = g_cat_status[index - 100];
-        apply_quick_category(ce.key, ce.label);
-    } else if (index == 200) {
-        if (!g_cat_favs.empty()) {
-            apply_quick_category(g_cat_favs[0].key, g_cat_favs[0].label);
-        } else {
-            apply_quick_category("FAVORITE", "FAVORITE");
-        }
-    } else if (index == 201) {
-        open_category_list_view(5);
-    } else if (index == 202) {
-        open_category_list_view(1);
-    } else if (index == 203) {
-        open_category_list_view(2);
-    } else if (index == 204) {
-        open_category_list_view(3);
-    } else {
-        draw_ui();
-    }
-}
-
 static void redraw_detail_desc_partial() {
     int W = ScreenWidth();
     int H = ScreenHeight();
@@ -944,6 +933,14 @@ static void redraw_sync_modal_partial() {
     int dock_y = (H - PH) - 16;
     draw_sync_options_modal(W, dock_y);
     PartialUpdate(r_sync_box.x, r_sync_box.y, r_sync_box.w, r_sync_box.h);
+}
+
+static void redraw_fhub_sort_partial() {
+    int W = ScreenWidth();
+    if (W <= 0 || W > 2000) W = 1264;
+    if (g_fhub_sort_lbl_y <= 0) return;
+    draw_fhub_sort_row(W, g_fhub_sort_lbl_y);
+    PartialUpdate(52, g_fhub_sort_lbl_y, W - 104, 118);
 }
 
 static void refresh_if_db_changed() {
@@ -1024,11 +1021,11 @@ static int main_handler(int type, int par1, int par2) {
             if (g_sync_state == 1) {
                 g_sync_state = 0;
                 draw_ui();
-            } else if (show_filter_menu) {
-                show_filter_menu = false;
-                draw_ui();
             } else if (g_list_kind != 0) {
                 g_list_kind = 0;
+                draw_ui();
+            } else if (show_filter_menu) {
+                show_filter_menu = false;
                 draw_ui();
             } else if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
                 g_cal_popup_day = 0;
@@ -1510,6 +1507,7 @@ static int main_handler(int type, int par1, int par2) {
                             draw_ui();
                         } else {
                             g_list_kind = 0;
+                            show_filter_menu = false;
                             apply_quick_category(ce.key, ce.label);
                         }
                         break;
@@ -1519,23 +1517,65 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
-        // Anchored Filter & Browse dropdown taps
+        // Full-Screen Filter Hub taps (Option 3)
         if (show_filter_menu) {
-            if (!r_fmenu_box.contains(par1, par2)) {
+            if (r_fhub_close.contains(par1, par2)) {
                 show_filter_menu = false;
                 draw_ui();
+            } else if (g_search_query[0] != '\0' && r_fhub_search_clear.contains(par1, par2)) {
+                g_search_query[0] = '\0';
+                gallery_page = 0;
+                shelf_offset = 0;
+                update_category_books();
+                draw_ui();
+            } else if (r_fhub_search.contains(par1, par2)) {
+                OpenKeyboard("Search title or author", g_search_query, sizeof(g_search_query) - 1, KBD_NORMAL,
+                             [](char *text) {
+                                 if (text && text != g_search_query) {
+                                     std::strncpy(g_search_query, text, sizeof(g_search_query) - 1);
+                                     g_search_query[sizeof(g_search_query) - 1] = '\0';
+                                 }
+                                 show_filter_menu = false;
+                                 gallery_page = 0;
+                                 shelf_offset = 0;
+                                 update_category_books();
+                                 draw_ui();
+                             });
             } else {
+                static const char *kKeys[6] = {"ALL BOOKS", "READING", "FINISHED", "RECENTLY READ", "UNREAD", "FAVORITE"};
+                static const char *kLabels[6] = {"ALL BOOKS", "READING", "FINISHED", "RECENTLY READ", "UNREAD", "FAVORITES"};
+                const int lib_kinds[4] = {5, 1, 2, 3};
                 bool hit = false;
-                for (int i = 0; i < g_fmenu_count; ++i) {
-                    if (r_fmenu_rows[i].contains(par1, par2)) {
-                        filter_menu_handler(g_fmenu_ids[i]);
+                for (int i = 0; i < 6; ++i) {
+                    if (r_fhub_status[i].contains(par1, par2)) {
+                        show_filter_menu = false;
+                        apply_quick_category(kKeys[i], kLabels[i]);
                         hit = true;
                         break;
                     }
                 }
                 if (!hit) {
-                    show_filter_menu = false;
-                    draw_ui();
+                    for (int i = 0; i < 4; ++i) {
+                        if (r_fhub_lib[i].contains(par1, par2)) {
+                            open_category_list_view(lib_kinds[i]);
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hit) {
+                    for (int i = 0; i < 4; ++i) {
+                        if (r_fhub_sort[i].contains(par1, par2)) {
+                            if (g_sort_mode != i) {
+                                g_sort_mode = i;
+                                gallery_page = 0;
+                                shelf_offset = 0;
+                                update_category_books();
+                                redraw_fhub_sort_partial();
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             ptr_down_ms = 0;

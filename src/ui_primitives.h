@@ -257,6 +257,10 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
                         bool door_r = (sdf_segment(u, v,  0.09,  0.34,  0.09, 0.11) <= 0.044);
                         bool door_t = (sdf_segment(u, v, -0.09,  0.11,  0.09, 0.11) <= 0.044);
                         on_icon = roof_l || roof_r || wall_l || wall_r || base || door_l || door_r || door_t;
+                    } else if (kind == 4) {
+                        // Crisp outline close "X" icon
+                        on_icon = (sdf_segment(u, v, -0.25, -0.25, 0.25, 0.25) <= 0.062) ||
+                                  (sdf_segment(u, v, -0.25,  0.25, 0.25, -0.25) <= 0.062);
                     }
 
                     bool is_black = false;

@@ -54,93 +54,184 @@ static void draw_sync_options_modal(int W, int dock_y) {
     DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
-static void draw_menu_check(int x, int cy, int color) {
-    // Crisp vector checkmark (never uses missing Unicode glyph)
-    DrawLine(x, cy, x + 6, cy + 6, color);
-    DrawLine(x, cy + 1, x + 6, cy + 7, color);
-    DrawLine(x + 6, cy + 6, x + 17, cy - 6, color);
-    DrawLine(x + 6, cy + 7, x + 17, cy - 5, color);
+static int get_cat_count_by_key(const std::string &key) {
+    for (const auto &ce : g_cat_status) {
+        if (ce.key == key) return ce.count;
+    }
+    for (const auto &ce : g_cat_favs) {
+        if (ce.key == key) return ce.count;
+    }
+    if (key == "ALL BOOKS") return static_cast<int>(all_books.size());
+    return 0;
 }
 
-static void draw_filter_dropdown(int W, int dock_y) {
+static void draw_fhub_sort_row(int W, int sort_lbl_y) {
     int mx = 56;
-    int px = mx;
-    int py = 104;
-    int pw = std::min(W - mx * 2, 540);
-    int hdr_h = 56;
-    int row_h = 72;
-    int sep_h = 12;
-    int st_count = std::min(static_cast<int>(g_cat_status.size()), 8);
-    int total_rows = st_count + 5; // Favorites, Collections, Genre, Series, Author
-    int ph = hdr_h + total_rows * row_h + sep_h * 2 + 12;
-    if (py + ph > dock_y - 20) {
-        row_h = std::max(54, (dock_y - py - 20 - hdr_h - sep_h * 2 - 12) / total_rows);
-        ph = hdr_h + total_rows * row_h + sep_h * 2 + 12;
-    }
-    r_fmenu_box = {px, py, pw, ph};
-    g_fmenu_count = 0;
+    int cw = W - mx * 2;
+    static const char *kSortLabels[4] = {"Last Read", "Added", "Title A-Z", "Author"};
+    int chip_y = sort_lbl_y + 42;
+    int chip_h = 66;
+    int gap = 16;
+    int chip_w = (cw - gap * 3) / 4;
 
-    // Subtle E-Ink drop shadow + crisp white card with black border
-    FillArea(px + 4, py + 4, pw, ph, 0xCCCCCC);
-    FillArea(px, py, pw, ph, WHITE);
-    DrawRect(px, py, pw, ph, BLACK);
-    DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
-
+    FillArea(mx - 4, sort_lbl_y, cw + 8, chip_h + 52, WHITE);
     SetFont(f_label, MGRAY);
-    DrawTextRect(px + 28, py + 10, pw - 56, hdr_h - 10, "FILTER & BROWSE", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawString(mx, sort_lbl_y, "SORT BY");
 
-    int cy = py + hdr_h;
-    auto add_row = [&](const char *label, int count, bool active, bool has_arrow, int action_id) {
-        if (g_fmenu_count >= 16) return;
-        Rect rr = {px + 2, cy, pw - 4, row_h};
-        r_fmenu_rows[g_fmenu_count] = rr;
-        g_fmenu_ids[g_fmenu_count] = action_id;
-        g_fmenu_count++;
-
+    for (int i = 0; i < 4; ++i) {
+        int cx = mx + i * (chip_w + gap);
+        r_fhub_sort[i] = {cx, chip_y, chip_w, chip_h};
+        bool active = (g_sort_mode == i);
         if (active) {
-            FillArea(rr.x, rr.y, rr.w, rr.h, 0xEFEFEF);
+            fill_round_rect(cx, chip_y, chip_w, chip_h, chip_h / 2, BLACK);
+            SetFont(f_small, WHITE);
+        } else {
+            fill_round_rect(cx, chip_y, chip_w, chip_h, chip_h / 2, LGRAY);
+            fill_round_rect(cx + 2, chip_y + 2, chip_w - 4, chip_h - 4, chip_h / 2 - 2, WHITE);
+            SetFont(f_small, BLACK);
         }
-        int right_x = px + pw - 26;
-        if (has_arrow) {
-            draw_chevron_right(right_x - 8, cy + row_h / 2, 8, DGRAY);
-            right_x -= 30;
-        }
-        char cntb[24];
-        std::snprintf(cntb, sizeof(cntb), "%d", count);
-        SetFont(f_tiny, MGRAY);
-        int cw = StringWidth(cntb);
-        DrawTextRect(right_x - cw, cy, cw, row_h, cntb, ALIGN_RIGHT | VALIGN_MIDDLE);
+        DrawTextRect(cx, chip_y, chip_w, chip_h, kSortLabels[i], ALIGN_CENTER | VALIGN_MIDDLE);
+    }
+}
 
-        SetFont(active ? f_small : f_small, BLACK);
-        int max_lw = (right_x - cw - 20) - (px + 28) - (active ? 28 : 0);
-        if (max_lw < 80) max_lw = 80;
-        int lw = std::min(max_lw, StringWidth(label));
-        DrawTextRect(px + 28, cy, max_lw, row_h, label, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-        if (active) {
-            draw_menu_check(px + 28 + lw + 12, cy + row_h / 2, BLACK);
-        }
-        cy += row_h;
-    };
+static void draw_filter_hub_view(int W, int dock_y) {
+    int mx = 56;
+    int cw = W - mx * 2;
+    int y = 40;
 
-    for (int i = 0; i < st_count; ++i) {
-        const CatEntry &ce = g_cat_status[i];
-        add_row(ce.label.c_str(), ce.count, ce.key == g_active_cat_key, false, 100 + i);
+    // Editorial header matching OVERVIEW / STREAK / BOOKS FINISHED
+    int btn_r = 36;
+    int close_cx = W - mx - btn_r;
+    int close_cy = y + 32;
+    r_fhub_close = {close_cx - btn_r - 10, close_cy - btn_r - 10, (btn_r + 10) * 2, (btn_r + 10) * 2};
+    draw_circle_icon_btn(close_cx, close_cy, btn_r, 4, false);
+
+    char sub[64];
+    std::snprintf(sub, sizeof(sub), "%zu book%s in library",
+                  all_books.size(), all_books.size() == 1 ? "" : "s");
+    SetFont(f_title, BLACK);
+    DrawString(mx, y, "FILTER & BROWSE");
+    SetFont(f_small, MGRAY);
+    DrawString(mx, y + 60, sub);
+    DrawLine(mx, y + 112, W - mx, y + 112, BLACK);
+
+    // Search bar
+    int sy = y + 140;
+    int sh = 80;
+    r_fhub_search = {mx, sy, cw, sh};
+    bool has_search = (g_search_query[0] != '\0');
+    fill_round_rect(mx, sy, cw, sh, 12, has_search ? BLACK : LGRAY);
+    fill_round_rect(mx + 2, sy + 2, cw - 4, sh - 4, 10, BG_CARD);
+
+    // Minimalist magnifying glass icon
+    int gx = mx + 36, gy = sy + sh / 2 - 2;
+    DrawCircle(gx, gy, 11, DGRAY);
+    DrawCircle(gx, gy, 8, BG_CARD);
+    DrawLine(gx + 8, gy + 8, gx + 16, gy + 16, DGRAY);
+    DrawLine(gx + 9, gy + 8, gx + 17, gy + 16, DGRAY);
+
+    if (has_search) {
+        r_fhub_search_clear = {mx + cw - 88, sy, 88, sh};
+        SetFont(f_small, BLACK);
+        DrawTextRect(mx + 68, sy, cw - 160, sh, g_search_query, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        SetFont(f_med, DGRAY);
+        DrawTextRect(r_fhub_search_clear.x, sy, r_fhub_search_clear.w, sh, "x", ALIGN_CENTER | VALIGN_MIDDLE);
+    } else {
+        r_fhub_search_clear = {0, 0, 0, 0};
+        SetFont(f_small, MGRAY);
+        DrawTextRect(mx + 68, sy, cw - 92, sh, "Search title or author...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     }
 
-    DrawLine(px + 24, cy + sep_h / 2, px + pw - 24, cy + sep_h / 2, 0xDCDCDC);
-    cy += sep_h;
+    // STATUS — 3x2 KPI cards (solid black when active)
+    int st_lbl_y = sy + sh + 44;
+    SetFont(f_label, MGRAY);
+    DrawString(mx, st_lbl_y, "STATUS");
 
-    int fav_cnt = g_cat_favs.empty() ? 0 : g_cat_favs[0].count;
-    add_row("Favorites", fav_cnt, g_active_cat_key == "FAVORITE", false, 200);
-    add_row("Collections", static_cast<int>(g_collections.size()),
-            g_active_cat_key.rfind("COLLECTION: ", 0) == 0, true, 201);
+    static const char *kKeys[6] = {"ALL BOOKS", "READING", "FINISHED", "RECENTLY READ", "UNREAD", "FAVORITE"};
+    static const char *kLabels[6] = {"All Books", "Reading", "Finished", "Recent", "Unread", "Favorites"};
+    int gap = 22;
+    int card_w = (cw - gap * 2) / 3;
+    int card_h = 156;
+    int grid_y = st_lbl_y + 44;
 
-    DrawLine(px + 24, cy + sep_h / 2, px + pw - 24, cy + sep_h / 2, 0xDCDCDC);
-    cy += sep_h;
+    for (int i = 0; i < 6; ++i) {
+        int col = i % 3, row = i / 3;
+        int cx = mx + col * (card_w + gap);
+        int cy = grid_y + row * (card_h + gap);
+        r_fhub_status[i] = {cx, cy, card_w, card_h};
+        bool active = (g_active_cat_key == kKeys[i]);
+        int cnt = get_cat_count_by_key(kKeys[i]);
+        char cbuf[24];
+        std::snprintf(cbuf, sizeof(cbuf), "%d", cnt);
 
-    add_row("Genre", static_cast<int>(g_cat_genre.size()), false, true, 202);
-    add_row("Series", static_cast<int>(g_cat_series.size()), false, true, 203);
-    add_row("Author", static_cast<int>(g_cat_authors.size()), false, true, 204);
+        if (active) {
+            fill_round_rect(cx, cy, card_w, card_h, 14, BLACK);
+            SetFont(f_hdr, WHITE);
+            DrawTextRect(cx + 28, cy + 28, card_w - 56, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            SetFont(f_small, WHITE);
+            DrawTextRect(cx + 28, cy + 92, card_w - 56, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        } else {
+            fill_round_rect(cx, cy, card_w, card_h, 14, 0xD8D8D8);
+            fill_round_rect(cx + 2, cy + 2, card_w - 4, card_h - 4, 12, BG_CARD);
+            SetFont(f_hdr, BLACK);
+            DrawTextRect(cx + 28, cy + 28, card_w - 56, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            SetFont(f_small, DGRAY);
+            DrawTextRect(cx + 28, cy + 92, card_w - 56, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        }
+    }
+
+    // LIBRARY — 4 tall bordered rows
+    int lib_lbl_y = grid_y + card_h * 2 + gap + 50;
+    SetFont(f_label, MGRAY);
+    DrawString(mx, lib_lbl_y, "LIBRARY");
+
+    static const char *kLibTitles[4] = {"Collections", "Genre", "Series", "Author"};
+    static const char *kLibSubs[4] = {
+        "Custom book shelves",
+        "Browse by category",
+        "Multi-volume sets",
+        "Browse by writer"
+    };
+    const int lib_counts[4] = {
+        static_cast<int>(g_collections.size()),
+        static_cast<int>(g_cat_genre.size()),
+        static_cast<int>(g_cat_series.size()),
+        static_cast<int>(g_cat_authors.size())
+    };
+    const int lib_kinds[4] = {5, 1, 2, 3};
+
+    int box_y = lib_lbl_y + 44;
+    int row_h = 108;
+    int box_h = row_h * 4;
+    FillArea(mx, box_y, cw, box_h, WHITE);
+    DrawRect(mx, box_y, cw, box_h, LGRAY);
+
+    for (int i = 0; i < 4; ++i) {
+        int ry = box_y + i * row_h;
+        r_fhub_lib[i] = {mx, ry, cw, row_h};
+        if (i > 0) DrawLine(mx + 28, ry, mx + cw - 28, ry, 0xE5E5E5);
+        bool is_cur = (lib_kinds[i] == 5 && g_active_cat_key.rfind("COLLECTION: ", 0) == 0) ||
+                      (lib_kinds[i] == 2 && g_active_cat_key.rfind("SERIES: ", 0) == 0) ||
+                      (lib_kinds[i] == 3 && g_active_cat_key.rfind("AUTHOR: ", 0) == 0);
+        if (is_cur) FillArea(mx + 1, ry + 1, cw - 2, row_h - 2, 0xF3F3F3);
+
+        char cbuf[24];
+        std::snprintf(cbuf, sizeof(cbuf), "%d", lib_counts[i]);
+        SetFont(f_small, MGRAY);
+        int cw_txt = StringWidth(cbuf);
+        draw_chevron_right(mx + cw - 34, ry + row_h / 2, 10, DGRAY);
+        DrawTextRect(mx + cw - 62 - cw_txt, ry, cw_txt, row_h, cbuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+
+        SetFont(f_med, BLACK);
+        DrawTextRect(mx + 32, ry + 16, cw - 160 - cw_txt, 42, kLibTitles[i], ALIGN_LEFT | VALIGN_MIDDLE);
+        SetFont(f_tiny, MGRAY);
+        DrawTextRect(mx + 32, ry + 58, cw - 160 - cw_txt, 34, kLibSubs[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    }
+
+    // SORT BY row (anchored comfortably above bottom edge)
+    int sort_lbl_y = std::min(dock_y - 128, box_y + box_h + 52);
+    g_fhub_sort_lbl_y = sort_lbl_y;
+    draw_fhub_sort_row(W, sort_lbl_y);
 }
 
 static void draw_category_list_view(int W, int dock_y) {
@@ -270,6 +361,12 @@ static void draw_ui() {
 
     if (g_list_kind != 0) {
         draw_category_list_view(W, dock_y);
+        eink_flush(false);
+        return;
+    }
+
+    if (show_filter_menu) {
+        draw_filter_hub_view(W, dock_y);
         eink_flush(false);
         return;
     }
@@ -454,10 +551,6 @@ static void draw_ui() {
     std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", gallery_page + 1, total_pages);
     SetFont(f_small, BLACK);
     DrawTextRect(W / 2 - 140, py, 280, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
-
-    if (show_filter_menu) {
-        draw_filter_dropdown(W, dock_y);
-    }
 
     if (g_sync_state == 1) {
         draw_sync_options_modal(W, dock_y);
