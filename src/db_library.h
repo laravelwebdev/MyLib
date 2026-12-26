@@ -250,7 +250,7 @@ static void load_data() {
         const char *sql_sess =
             "SELECT lower(fast_hash), IFNULL(SUM(active_seconds),0), "
             "IFNULL(SUM(CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END),0) "
-            "FROM sessions GROUP BY lower(fast_hash)";
+            "FROM sessions GROUP BY lower(fast_hash) HAVING SUM(active_seconds) >= 60";
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(bsdb, sql_sess, -1, &stmt, nullptr) == 0 && stmt) {
             long long sess_pages = 0;
@@ -299,7 +299,8 @@ static void load_data() {
             "IFNULL(SUM(s.active_seconds)/60.0,0) "
             "FROM sessions s JOIN books b ON b.fast_hash=s.fast_hash "
             "WHERE s.pages_start IS NOT NULL AND s.pages_end IS NOT NULL "
-            "AND b.npage > 0 AND s.active_seconds > 0 AND s.recovered = 0";
+            "AND b.npage > 0 AND s.active_seconds > 0 AND s.recovered = 0 "
+            "AND (s.pages_end <= s.pages_start OR (s.pages_end - s.pages_start) * 60.0 / s.active_seconds <= 2.0)";
         if (sqlite3_prepare_v2(bsdb, sql_ppm, -1, &stmt, nullptr) == 0 && stmt) {
             if (sqlite3_step(stmt) == SQLITE_ROW) {
                 double pg = sqlite3_column_double(stmt, 0);
@@ -344,34 +345,27 @@ static void load_data() {
             sqlite3_finalize(stmt);
         }
 
-        // Last 7 days breakdown
+        // Last 7 days breakdown (matches Calendar >= 60s per book per day)
         std::tm *today_tm = std::localtime(&now_t);
         std::tm midnight_tm = *today_tm;
         midnight_tm.tm_hour = 0;
         midnight_tm.tm_min = 0;
         midnight_tm.tm_sec = 0;
         long long today_start = static_cast<long long>(std::mktime(&midnight_tm));
-        const char *sql_daily =
-            "SELECT end_time, active_seconds, "
-            "CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END "
-            "FROM sessions WHERE end_time >= ?";
-        if (sqlite3_prepare_v2(bsdb, sql_daily, -1, &stmt, nullptr) == 0 && stmt) {
-            // Bind via direct formatted query fallback or step all recent
-            sqlite3_finalize(stmt);
-        }
-        char q7[256];
+        long long win_start = today_start - 6 * 86400;
+        char q7[384];
         std::snprintf(
             q7, sizeof(q7),
-            "SELECT end_time, active_seconds, "
-            "CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END "
-            "FROM sessions WHERE end_time >= %lld",
-            today_start - 6 * 86400);
+            "SELECT (end_time - %lld) / 86400, SUM(active_seconds), "
+            "SUM(CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END) "
+            "FROM sessions WHERE end_time >= %lld "
+            "GROUP BY 1, lower(fast_hash) HAVING SUM(active_seconds) >= 60",
+            win_start, win_start);
         if (sqlite3_prepare_v2(bsdb, q7, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
-                long long et = sqlite3_column_int64(stmt, 0);
+                int day_diff = sqlite3_column_int(stmt, 0);
                 long long sec = sqlite3_column_int64(stmt, 1);
                 long long pg = sqlite3_column_int64(stmt, 2);
-                int day_diff = static_cast<int>((et - (today_start - 6 * 86400)) / 86400);
                 if (day_diff >= 0 && day_diff < 7) {
                     g_stats.daily_secs[day_diff] += sec;
                     g_stats.week_seconds += sec;

@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "config.h"
 
 extern "C" int mylib_tracker_run(void);
@@ -207,6 +208,7 @@ static inline void ensure_tracker_autostart() {
     }
 
     bool daemon_alive = false;
+    long stale_pid = 0;
     if (FILE *pf = std::fopen(MYLIB_TRACKER_PIDFILE, "r")) {
         long pid = 0;
         if (std::fscanf(pf, "%ld", &pid) == 1 && pid > 0 && kill(static_cast<pid_t>(pid), 0) == 0) {
@@ -220,11 +222,40 @@ static inline void ensure_tracker_autostart() {
                 static const char expected[] = "--daemon";
                 size_t rem = arg1 ? n - static_cast<size_t>(arg1 + 1 - cmdline) : 0;
                 if (rem >= sizeof(expected) && std::memcmp(arg1 + 1, expected, sizeof(expected)) == 0) {
-                    daemon_alive = true;
+                    // Restart daemon automatically if MyLib.app binary was replaced on disk
+                    char exe_path[64];
+                    char exe_target[512] = "";
+                    std::snprintf(exe_path, sizeof(exe_path), "/proc/%ld/exe", pid);
+                    ssize_t elen = readlink(exe_path, exe_target, sizeof(exe_target) - 1);
+                    struct stat cur_st{};
+                    struct stat app_st{};
+                    bool binary_replaced = false;
+                    if (elen > 0) {
+                        exe_target[elen] = '\0';
+                        if (std::strstr(exe_target, " (deleted)") != nullptr) {
+                            binary_replaced = true;
+                        } else if (stat(exe_target, &cur_st) == 0 && stat(MYLIB_APP_PATH, &app_st) == 0) {
+                            if (cur_st.st_ino != app_st.st_ino || cur_st.st_mtime != app_st.st_mtime) {
+                                binary_replaced = true;
+                            }
+                        }
+                    }
+                    if (binary_replaced) {
+                        stale_pid = pid;
+                    } else {
+                        daemon_alive = true;
+                    }
                 }
             }
         }
         std::fclose(pf);
+    }
+    if (stale_pid > 0) {
+        kill(static_cast<pid_t>(stale_pid), SIGTERM);
+        for (int i = 0; i < 15; ++i) {
+            if (kill(static_cast<pid_t>(stale_pid), 0) != 0) break;
+            usleep(100 * 1000);
+        }
     }
     if (!daemon_alive) {
         if (std::system(MYLIB_APP_PATH " --daemon </dev/null >/dev/null 2>&1 &") != 0) {

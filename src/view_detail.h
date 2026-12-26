@@ -243,8 +243,10 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
         b_secs = hb.read_seconds;
 
         if (hb.read_seconds >= 60 && hb.pages_read_stat > 0) {
-            b_ppm = static_cast<double>(hb.pages_read_stat) / (static_cast<double>(hb.read_seconds) / 60.0);
-        } else if (g_stats.pages_per_min > 0.0) {
+            double cand = static_cast<double>(hb.pages_read_stat) / (static_cast<double>(hb.read_seconds) / 60.0);
+            if (cand <= 2.0) b_ppm = cand;
+        }
+        if (b_ppm <= 0.0 && g_stats.pages_per_min > 0.0) {
             b_ppm = g_stats.pages_per_min;
         }
 

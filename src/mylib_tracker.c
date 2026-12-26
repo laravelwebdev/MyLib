@@ -548,9 +548,26 @@ static int tracker_observe(tracker *t, const pb_state *s, int64_t present)
         t->cur_pos_ts = s->position_ts;
     }
 
-    t->cur_row_moved += s->cpage > t->cur_pages_last
+    int delta = s->cpage > t->cur_pages_last
         ? s->cpage - t->cur_pages_last
         : t->cur_pages_last - s->cpage;
+    if (!fresh && delta >= 5) {
+        /* Large page jump (TOC/slider/restore): reset session pages_start instead of inflating pace/budget */
+        sqlite3_stmt *jst = NULL;
+        if (t->cur_fast_hash[0] &&
+            sqlite3_prepare_v2(t->stats,
+                "UPDATE sessions SET pages_start = ?3, pages_end = ?3"
+                " WHERE fast_hash = lower(?1) AND start_time = ?2",
+                -1, &jst, NULL) == SQLITE_OK) {
+            sqlite3_bind_text(jst, 1, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(jst, 2, t->cur_row_start);
+            sqlite3_bind_int(jst, 3, s->cpage);
+            sqlite3_step(jst);
+            sqlite3_finalize(jst);
+        }
+    } else {
+        t->cur_row_moved += delta;
+    }
     t->cur_pages_last = s->cpage;
 
     write_current(t, present, s->position_ts);
@@ -680,11 +697,23 @@ int mylib_tracker_run(void)
         unlink(PIDFILE);
         return 1;
     }
+    struct stat db_st;
+    ino_t stats_ino = (stat(STATS_DB, &db_st) == 0) ? db_st.st_ino : 0;
+    dev_t stats_dev = (stats_ino != 0) ? db_st.st_dev : 0;
     tracker_recover(&t);
     const int wfd = watch_library(t.explorer_path);
     time_t last_loop = 0;
     int64_t present = 0;
     while (running) {
+        struct stat cur_st;
+        if (stat(STATS_DB, &cur_st) != 0 || cur_st.st_ino != stats_ino || cur_st.st_dev != stats_dev) {
+            tracker_close(&t);
+            if (tracker_init(&t, STATS_DB, EXPLORER_DB) == 0) {
+                stats_ino = (stat(STATS_DB, &db_st) == 0) ? db_st.st_ino : 0;
+                stats_dev = (stats_ino != 0) ? db_st.st_dev : 0;
+                tracker_recover(&t);
+            }
+        }
         pb_state s;
         const time_t loop_now = time(NULL);
         const time_t gap = last_loop ? loop_now - last_loop : 0;
@@ -692,7 +721,7 @@ int mylib_tracker_run(void)
             present += gap;
         last_loop = loop_now;
 
-        if (tracker_read_state(t.explorer_path, &s) == 0)
+        if (t.stats && tracker_read_state(t.explorer_path, &s) == 0)
             tracker_observe(&t, &s, present);
         wait_for_library_change(wfd);
     }
