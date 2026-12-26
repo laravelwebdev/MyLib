@@ -1350,10 +1350,16 @@ static int restore_progress_from_readstat(sqlite3 *db)
     sqlite3_stmt *sel = NULL;
     const char *sel_sql =
         "SELECT book_id, IFNULL(cpage,0), IFNULL(npage,0),"
-        " IFNULL(completed,0), IFNULL(completed_ts,0), IFNULL(last_seen,0)"
+        " IFNULL(completed,0), IFNULL(completed_ts,0), IFNULL(last_seen,0),"
+        " IFNULL(fast_hash,''), IFNULL(cover,'')"
         " FROM books WHERE IFNULL(cpage,0) > 0 OR IFNULL(completed,0) = 1";
     int restored = 0;
     if (sqlite3_prepare_v2(rs, sel_sql, -1, &sel, NULL) == SQLITE_OK && sel) {
+        sqlite3_stmt *find_fh = NULL;
+        sqlite3_prepare_v2(db,
+            "SELECT book_id FROM files WHERE "
+            " (CASE WHEN typeof(fast_hash)='text' AND length(fast_hash)=32 THEN lower(fast_hash) ELSE lower(hex(fast_hash)) END) = ?1"
+            " LIMIT 1", -1, &find_fh, NULL);
         sqlite3_stmt *up = NULL;
         const char *up_sql =
             "INSERT INTO books_settings(bookid, profileid, cpage, npage, completed, completed_ts, position_ts)"
@@ -1369,8 +1375,19 @@ static int restore_progress_from_readstat(sqlite3 *db)
             "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
         if (sqlite3_prepare_v2(db, up_sql, -1, &up, NULL) == SQLITE_OK && up) {
             while (sqlite3_step(sel) == SQLITE_ROW) {
+                long long target_id = sqlite3_column_int64(sel, 0);
+                const char *fh = (const char *)sqlite3_column_text(sel, 6);
+                const char *cov = (const char *)sqlite3_column_text(sel, 7);
+                const char *key = (fh && strlen(fh) == 32) ? fh : (cov && strlen(cov) == 33 ? cov + 1 : NULL);
+                if (key && find_fh) {
+                    sqlite3_reset(find_fh);
+                    sqlite3_bind_text(find_fh, 1, key, -1, SQLITE_TRANSIENT);
+                    if (sqlite3_step(find_fh) == SQLITE_ROW) {
+                        target_id = sqlite3_column_int64(find_fh, 0);
+                    }
+                }
                 sqlite3_reset(up);
-                sqlite3_bind_int64(up, 1, sqlite3_column_int64(sel, 0));
+                sqlite3_bind_int64(up, 1, target_id);
                 sqlite3_bind_int(up, 2, sqlite3_column_int(sel, 1));
                 sqlite3_bind_int(up, 3, sqlite3_column_int(sel, 2));
                 sqlite3_bind_int(up, 4, sqlite3_column_int(sel, 3));
@@ -1382,6 +1399,7 @@ static int restore_progress_from_readstat(sqlite3 *db)
             }
             sqlite3_finalize(up);
         }
+        if (find_fh) sqlite3_finalize(find_fh);
         sqlite3_finalize(sel);
     }
     sqlite3_close(rs);

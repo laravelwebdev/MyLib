@@ -518,9 +518,11 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
             SetFont(f_tiny, DGRAY);
             DrawTextRect(x + 20, y + h / 2 + 18, w - 30, 44, b.author.c_str(), ALIGN_LEFT | DOTS);
         }
-        DrawRect(x + 20, y + h - 52, 74, 28, DGRAY);
         SetFont(f_tiny, BLACK);
-        DrawString(x + 30, y + h - 49, b.ext.c_str());
+        int ext_w = std::max(78, StringWidth(b.ext.c_str()) + 24);
+        int ext_h = 34;
+        DrawRect(x + 20, y + h - 56, ext_w, ext_h, DGRAY);
+        DrawTextRect(x + 20, y + h - 56, ext_w, ext_h, b.ext.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
     }
 
     // Progress bar always anchored to the uniform bottom edge of the card

@@ -29,7 +29,7 @@ static void load_data() {
             "MAX(IFNULL(f.ext,'')), "
             "IFNULL(MIN(CASE WHEN st.type = 1 AND f.storageid IS NOT NULL THEN IFNULL(fo.name,'') || '/' || IFNULL(f.filename,'') ELSE NULL END),''), "
             "IFNULL(MIN(CASE WHEN st.type = 2 THEN IFNULL(fo.name,'') || '/' || IFNULL(f.filename,'') ELSE NULL END),''), "
-            "MAX(IFNULL(lower(hex(f.fast_hash)),'')), "
+            "MAX(CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32 THEN lower(f.fast_hash) ELSE IFNULL(lower(hex(f.fast_hash)),'') END), "
             "IFNULL(b.resource_id,''), "
             "MAX(IFNULL(s.cpage,0)), MAX(IFNULL(s.npage,0)), MAX(IFNULL(s.completed,0)), MAX(IFNULL(s.opentime,0)), "
             "SUM(CASE WHEN st.type = 2 THEN 1 ELSE 0 END), "

@@ -34,6 +34,7 @@ typedef struct {
     char title[256];
     char author[256];
     char cover[128];
+    char fast_hash[64];
 } pb_state;
 
 typedef struct {
@@ -99,6 +100,26 @@ static int exec1(sqlite3 *db, const char *sql)
     return 0;
 }
 
+static int migrate_fast_hash_col(sqlite3 *db, const char *table)
+{
+    sqlite3_stmt *st = NULL;
+    char pragma[64];
+    snprintf(pragma, sizeof(pragma), "PRAGMA table_info(%s)", table);
+    int found = 0;
+    if (sqlite3_prepare_v2(db, pragma, -1, &st, NULL) != SQLITE_OK)
+        return -1;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const char *col = (const char *)sqlite3_column_text(st, 1);
+        if (col && !strcmp(col, "fast_hash"))
+            found = 1;
+    }
+    sqlite3_finalize(st);
+    if (found) return 0;
+    char alter[96];
+    snprintf(alter, sizeof(alter), "ALTER TABLE %s ADD COLUMN fast_hash TEXT", table);
+    return exec1(db, alter);
+}
+
 static int migrate_completed_ts(sqlite3 *db)
 {
     sqlite3_stmt *st = NULL;
@@ -133,6 +154,8 @@ static int tracker_init(tracker *t, const char *stats_path, const char *explorer
     if (exec1(t->stats, "BEGIN IMMEDIATE") != 0
         || exec1(t->stats, SCHEMA) != 0
         || migrate_completed_ts(t->stats) != 0
+        || migrate_fast_hash_col(t->stats, "books") != 0
+        || migrate_fast_hash_col(t->stats, "sessions") != 0
         || exec1(t->stats, MIGRATE) != 0
         || exec1(t->stats, "COMMIT") != 0) {
         sqlite3_exec(t->stats, "ROLLBACK", NULL, NULL, NULL);
@@ -160,7 +183,10 @@ static const char *STATE_SQL =
     "  IFNULL(s.completed_ts,0),"
     "  IFNULL(b.title,''), IFNULL(b.author,''),"
     "  IFNULL((SELECT f.storageid || lower(hex(f.fast_hash)) FROM files f"
-    "          WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), '')"
+    "          WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), ''),"
+    "  IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32"
+    "          THEN lower(f.fast_hash) ELSE lower(hex(f.fast_hash)) END"
+    "          FROM files f WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), '')"
     " FROM books_settings s JOIN books_impl b ON b.id = s.bookid"
     " WHERE s.opentime > 0 AND s.position_ts > 0"
     " ORDER BY s.opentime DESC LIMIT 1";
@@ -180,9 +206,11 @@ static void fill_state(sqlite3_stmt *st, pb_state *out)
     const char *title = (const char *)sqlite3_column_text(st, 7);
     const char *author = (const char *)sqlite3_column_text(st, 8);
     const char *cover = (const char *)sqlite3_column_text(st, 9);
+    const char *fhash = (const char *)sqlite3_column_text(st, 10);
     if (title) snprintf(out->title, sizeof(out->title), "%s", title);
     if (author) snprintf(out->author, sizeof(out->author), "%s", author);
     if (cover) snprintf(out->cover, sizeof(out->cover), "%s", cover);
+    if (fhash) snprintf(out->fast_hash, sizeof(out->fast_hash), "%s", fhash);
 }
 
 static int tracker_read_state(const char *explorer_path, pb_state *out)
@@ -210,8 +238,8 @@ static void upsert_book(tracker *t, const pb_state *s)
 {
     const char *sql =
         "INSERT INTO books(book_id, title, author, cover, cpage, npage,"
-        "                  completed, completed_ts, last_seen)"
-        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
+        "                  completed, completed_ts, last_seen, fast_hash)"
+        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
         " ON CONFLICT(book_id) DO UPDATE SET"
         "  title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE books.title END,"
         "  author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE books.author END,"
@@ -220,7 +248,8 @@ static void upsert_book(tracker *t, const pb_state *s)
         "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
         "  completed = excluded.completed,"
         "  completed_ts = CASE WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END,"
-        "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen)";
+        "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen),"
+        "  fast_hash = CASE WHEN length(IFNULL(excluded.fast_hash,'')) > 0 THEN excluded.fast_hash ELSE books.fast_hash END";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return;
@@ -233,6 +262,7 @@ static void upsert_book(tracker *t, const pb_state *s)
     sqlite3_bind_int(st, 7, s->completed);
     sqlite3_bind_int64(st, 8, s->completed_ts);
     sqlite3_bind_int64(st, 9, s->position_ts > 0 ? s->position_ts : s->completed_ts);
+    sqlite3_bind_text(st, 10, s->fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_step(st);
     sqlite3_finalize(st);
 }
