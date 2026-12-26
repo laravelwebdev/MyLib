@@ -60,29 +60,32 @@ static void on_term(int sig)
 
 static const char *SCHEMA =
     "CREATE TABLE IF NOT EXISTS sessions ("
-    "  book_id INTEGER NOT NULL,"
+    "  fast_hash TEXT NOT NULL,"
     "  start_time INTEGER NOT NULL,"
+    "  book_id INTEGER,"
     "  end_time INTEGER NOT NULL,"
     "  active_seconds INTEGER NOT NULL DEFAULT 0,"
     "  pages_start INTEGER,"
     "  pages_end INTEGER,"
     "  recovered INTEGER NOT NULL DEFAULT 0,"
-    "  PRIMARY KEY (book_id, start_time));"
+    "  PRIMARY KEY (fast_hash, start_time));"
     "CREATE TABLE IF NOT EXISTS books ("
-    "  book_id INTEGER PRIMARY KEY,"
+    "  fast_hash TEXT PRIMARY KEY,"
+    "  book_id INTEGER,"
     "  title TEXT, author TEXT, cover TEXT,"
     "  cpage INTEGER, npage INTEGER, completed INTEGER,"
     "  completed_ts INTEGER NOT NULL DEFAULT 0,"
     "  last_seen INTEGER);"
     "CREATE TABLE IF NOT EXISTS sessions_archived ("
-    "  book_id INTEGER NOT NULL,"
+    "  fast_hash TEXT NOT NULL,"
     "  start_time INTEGER NOT NULL,"
+    "  book_id INTEGER,"
     "  end_time INTEGER NOT NULL,"
     "  active_seconds INTEGER NOT NULL DEFAULT 0,"
     "  pages_start INTEGER,"
     "  pages_end INTEGER,"
     "  recovered INTEGER NOT NULL DEFAULT 0,"
-    "  PRIMARY KEY (book_id, start_time));";
+    "  PRIMARY KEY (fast_hash, start_time));";
 
 static const char *MIGRATE =
     "INSERT OR IGNORE INTO sessions_archived"
@@ -236,11 +239,14 @@ static int tracker_read_state(const char *explorer_path, pb_state *out)
 
 static void upsert_book(tracker *t, const pb_state *s)
 {
+    if (!s->fast_hash[0])
+        return;
     const char *sql =
         "INSERT INTO books(book_id, title, author, cover, cpage, npage,"
         "                  completed, completed_ts, last_seen, fast_hash)"
-        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)"
-        " ON CONFLICT(book_id) DO UPDATE SET"
+        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, lower(?10))"
+        " ON CONFLICT(fast_hash) DO UPDATE SET"
+        "  book_id = excluded.book_id,"
         "  title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE books.title END,"
         "  author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE books.author END,"
         "  cover = CASE WHEN length(excluded.cover) > 0 THEN excluded.cover ELSE books.cover END,"
@@ -248,8 +254,7 @@ static void upsert_book(tracker *t, const pb_state *s)
         "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
         "  completed = excluded.completed,"
         "  completed_ts = CASE WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END,"
-        "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen),"
-        "  fast_hash = CASE WHEN length(IFNULL(excluded.fast_hash,'')) > 0 THEN excluded.fast_hash ELSE books.fast_hash END";
+        "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen)";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return;
@@ -288,9 +293,10 @@ static void insert_session(tracker *t, int64_t bookid, int64_t start_time,
                            int64_t end_time, int cpage, int set_pages_start)
 {
     const char *sql =
-        "INSERT OR IGNORE INTO sessions(book_id, start_time, end_time,"
+        "INSERT OR IGNORE INTO sessions(fast_hash, start_time, book_id, end_time,"
         " active_seconds, pages_start, pages_end, recovered)"
-        " VALUES(?1, ?2, ?3, 0, ?4, ?5, 0)";
+        " SELECT fast_hash, ?2, ?1, ?3, 0, ?4, ?5, 0"
+        " FROM books WHERE book_id = ?1 AND length(IFNULL(fast_hash,'')) = 32 LIMIT 1";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return;

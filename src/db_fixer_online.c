@@ -675,7 +675,7 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     /* Optional fast-hash map (books_fast_hashes + files.fast_hash). */
     const char *hash_queries[2] = {
         "SELECT fast_hash, book_id FROM books_fast_hashes",
-        "SELECT lower(hex(fast_hash)), book_id FROM files WHERE fast_hash IS NOT NULL"
+        "SELECT CASE WHEN typeof(fast_hash)='text' AND length(fast_hash)=32 THEN lower(fast_hash) ELSE lower(hex(fast_hash)) END, book_id FROM files WHERE fast_hash IS NOT NULL"
     };
     for (int q = 0; q < 2; ++q) {
         sqlite3_stmt *hsel = NULL;
@@ -1214,35 +1214,42 @@ static void sync_readstat_with_redis(const char *url, const char *token,
 
     const char *ddl =
         "CREATE TABLE IF NOT EXISTS sessions ("
-        "  book_id INTEGER NOT NULL,"
+        "  fast_hash TEXT NOT NULL,"
         "  start_time INTEGER NOT NULL,"
+        "  book_id INTEGER,"
         "  end_time INTEGER NOT NULL,"
         "  active_seconds INTEGER NOT NULL DEFAULT 0,"
         "  pages_start INTEGER,"
         "  pages_end INTEGER,"
         "  recovered INTEGER NOT NULL DEFAULT 0,"
-        "  PRIMARY KEY (book_id, start_time));"
+        "  PRIMARY KEY (fast_hash, start_time));"
         "CREATE TABLE IF NOT EXISTS books ("
-        "  book_id INTEGER PRIMARY KEY,"
+        "  fast_hash TEXT PRIMARY KEY,"
+        "  book_id INTEGER,"
         "  title TEXT, author TEXT, cover TEXT,"
         "  cpage INTEGER, npage INTEGER, completed INTEGER,"
         "  completed_ts INTEGER NOT NULL DEFAULT 0,"
         "  last_seen INTEGER);";
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
+    sqlite3_exec(sdb, "ALTER TABLE sessions ADD COLUMN fast_hash TEXT;", NULL, NULL, NULL);
+    sqlite3_exec(sdb, "ALTER TABLE books ADD COLUMN fast_hash TEXT;", NULL, NULL, NULL);
 
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
     char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
 
     if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         const char *merge_sessions_sql =
-            "INSERT INTO sessions(book_id, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
-            "SELECT json_extract(value,'$.book_id'), json_extract(value,'$.start_time'), "
-            "  json_extract(value,'$.end_time'), IFNULL(json_extract(value,'$.active_seconds'),0), "
+            "INSERT INTO sessions(fast_hash, start_time, book_id, end_time, active_seconds, pages_start, pages_end, recovered) "
+            "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), json_extract(value,'$.start_time'), "
+            "  json_extract(value,'$.book_id'), json_extract(value,'$.end_time'), "
+            "  IFNULL(json_extract(value,'$.active_seconds'),0), "
             "  json_extract(value,'$.pages_start'), json_extract(value,'$.pages_end'), "
             "  IFNULL(json_extract(value,'$.recovered'),0) "
             "FROM json_each(?1) "
-            "WHERE json_extract(value,'$.book_id') IS NOT NULL AND json_extract(value,'$.start_time') IS NOT NULL "
-            "ON CONFLICT(book_id, start_time) DO UPDATE SET "
+            "WHERE length(TRIM(IFNULL(json_extract(value,'$.fast_hash'),''))) = 32 "
+            "  AND json_extract(value,'$.start_time') IS NOT NULL "
+            "ON CONFLICT(fast_hash, start_time) DO UPDATE SET "
+            "  book_id = COALESCE(sessions.book_id, excluded.book_id), "
             "  end_time = MAX(sessions.end_time, excluded.end_time), "
             "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds), "
             "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start), "
@@ -1250,16 +1257,17 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "  recovered = MIN(sessions.recovered, excluded.recovered);";
 
         const char *merge_books_sql =
-            "INSERT INTO books(book_id, title, author, cover, cpage, npage, completed, completed_ts, last_seen) "
-            "SELECT json_extract(value,'$.book_id'), json_extract(value,'$.title'), "
-            "  json_extract(value,'$.author'), json_extract(value,'$.cover'), "
-            "  json_extract(value,'$.cpage'), json_extract(value,'$.npage'), "
+            "INSERT INTO books(fast_hash, book_id, title, author, cover, cpage, npage, completed, completed_ts, last_seen) "
+            "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), json_extract(value,'$.book_id'), "
+            "  json_extract(value,'$.title'), json_extract(value,'$.author'), "
+            "  json_extract(value,'$.cover'), json_extract(value,'$.cpage'), json_extract(value,'$.npage'), "
             "  IFNULL(json_extract(value,'$.completed'),0), "
             "  IFNULL(json_extract(value,'$.completed_ts'),0), "
             "  IFNULL(json_extract(value,'$.last_seen'),0) "
             "FROM json_each(?1) "
-            "WHERE json_extract(value,'$.book_id') IS NOT NULL "
-            "ON CONFLICT(book_id) DO UPDATE SET "
+            "WHERE length(TRIM(IFNULL(json_extract(value,'$.fast_hash'),''))) = 32 "
+            "ON CONFLICT(fast_hash) DO UPDATE SET "
+            "  book_id = COALESCE(books.book_id, excluded.book_id), "
             "  title = CASE WHEN length(IFNULL(excluded.title,'')) > 0 THEN excluded.title ELSE books.title END, "
             "  author = CASE WHEN length(IFNULL(excluded.author,'')) > 0 THEN excluded.author ELSE books.author END, "
             "  cover = CASE WHEN length(IFNULL(excluded.cover,'')) > 0 THEN excluded.cover ELSE books.cover END, "
@@ -1280,12 +1288,12 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         "SELECT IFNULL(json_group_array(json_object("
         "  'book_id',book_id,'start_time',start_time,'end_time',end_time,"
         "  'active_seconds',active_seconds,'pages_start',pages_start,"
-        "  'pages_end',pages_end,'recovered',recovered)), '[]') FROM sessions;");
+        "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;");
     push_readstat_table_to_redis(sdb, url, token, "mylib:readstat:books",
         "SELECT IFNULL(json_group_array(json_object("
         "  'book_id',book_id,'title',title,'author',author,'cover',cover,"
         "  'cpage',cpage,'npage',npage,'completed',completed,"
-        "  'completed_ts',completed_ts,'last_seen',last_seen)), '[]') FROM books;");
+        "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;");
 
     sqlite3_close(sdb);
 }
@@ -1375,17 +1383,22 @@ static int restore_progress_from_readstat(sqlite3 *db)
             "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
         if (sqlite3_prepare_v2(db, up_sql, -1, &up, NULL) == SQLITE_OK && up) {
             while (sqlite3_step(sel) == SQLITE_ROW) {
-                long long target_id = sqlite3_column_int64(sel, 0);
                 const char *fh = (const char *)sqlite3_column_text(sel, 6);
                 const char *cov = (const char *)sqlite3_column_text(sel, 7);
-                const char *key = (fh && strlen(fh) == 32) ? fh : (cov && strlen(cov) == 33 ? cov + 1 : NULL);
-                if (key && find_fh) {
-                    sqlite3_reset(find_fh);
-                    sqlite3_bind_text(find_fh, 1, key, -1, SQLITE_TRANSIENT);
-                    if (sqlite3_step(find_fh) == SQLITE_ROW) {
-                        target_id = sqlite3_column_int64(find_fh, 0);
-                    }
+                const char *raw_key = (fh && strlen(fh) == 32) ? fh : (cov && strlen(cov) == 33 ? cov + 1 : NULL);
+                if (!raw_key || !find_fh) continue;
+                char key[33];
+                for (int i = 0; i < 32; ++i) {
+                    key[i] = (char)tolower((unsigned char)raw_key[i]);
                 }
+                key[32] = '\0';
+                long long target_id = 0;
+                sqlite3_reset(find_fh);
+                sqlite3_bind_text(find_fh, 1, key, 32, SQLITE_TRANSIENT);
+                if (sqlite3_step(find_fh) == SQLITE_ROW) {
+                    target_id = sqlite3_column_int64(find_fh, 0);
+                }
+                if (target_id <= 0) continue;
                 sqlite3_reset(up);
                 sqlite3_bind_int64(up, 1, target_id);
                 sqlite3_bind_int(up, 2, sqlite3_column_int(sel, 1));
