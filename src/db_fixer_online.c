@@ -49,6 +49,7 @@ typedef struct {
     char *filename;
     char *pb_cloud_filename;
     char *pb_fast_hash;
+    char *drive_file_id;
     char *category;
     char *description;
     char *cover_image;
@@ -176,6 +177,7 @@ static void free_book(fixer_book *b)
     free(b->filename);
     free(b->pb_cloud_filename);
     free(b->pb_fast_hash);
+    free(b->drive_file_id);
     free(b->category);
     free(b->description);
     free(b->cover_image);
@@ -361,7 +363,8 @@ static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
         "           json_extract(?1,'$.description'),"
         "           json_extract(?1,'$.metadata.annotation'),"
         "           json_extract(?1,'$.annotation'),''),"
-        "  IFNULL(json_extract(?1,'$.metadata.cover_image'),'')"
+        "  IFNULL(json_extract(?1,'$.metadata.cover_image'),''),"
+        "  IFNULL(json_extract(?1,'$.driveFileId'),'')"
         " WHERE json_valid(?1) AND json_type(?1) = 'object'";
     if (sqlite3_prepare_v2(mem, item_sql, -1, &item_st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
@@ -412,6 +415,7 @@ static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
                 b.category = dup_trimmed((const char *)sqlite3_column_text(item_st, 7));
                 b.description = dup_trimmed((const char *)sqlite3_column_text(item_st, 8));
                 b.cover_image = dup_trimmed((const char *)sqlite3_column_text(item_st, 9));
+                b.drive_file_id = dup_trimmed((const char *)sqlite3_column_text(item_st, 10));
                 if (push_book(out, &b) != 0) {
                     free(pending_key);
                     sqlite3_finalize(item_st);
@@ -604,6 +608,12 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                          NULL, NULL, NULL) != SQLITE_OK)
             return 0;
     }
+    if (!table_has_column(db, "books_impl", "drive_file_id")) {
+        sqlite3_exec(db, "ALTER TABLE books_impl ADD COLUMN drive_file_id TEXT", NULL, NULL, NULL);
+    }
+    if (!table_has_column(db, "books_impl", "pending_fast_hash")) {
+        sqlite3_exec(db, "ALTER TABLE books_impl ADD COLUMN pending_fast_hash TEXT", NULL, NULL, NULL);
+    }
 
     db_book_row *rows = NULL;
     size_t row_count = 0, row_cap = 0;
@@ -736,13 +746,36 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
             }
         }
         if (match < 0) {
+            if (b->drive_file_id && *b->drive_file_id && b->pb_fast_hash && *b->pb_fast_hash) {
+                sqlite3_stmt *fd = NULL;
+                if (sqlite3_prepare_v2(db,
+                        "SELECT id FROM books_impl WHERE drive_file_id = ?1 LIMIT 1",
+                        -1, &fd, NULL) == SQLITE_OK) {
+                    sqlite3_bind_text(fd, 1, b->drive_file_id, -1, SQLITE_STATIC);
+                    if (sqlite3_step(fd) == SQLITE_ROW) {
+                        long long existing_id = sqlite3_column_int64(fd, 0);
+                        sqlite3_stmt *up_pend = NULL;
+                        if (sqlite3_prepare_v2(db,
+                                "UPDATE books_impl SET pending_fast_hash = lower(?1) WHERE id = ?2",
+                                -1, &up_pend, NULL) == SQLITE_OK) {
+                            sqlite3_bind_text(up_pend, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+                            sqlite3_bind_int64(up_pend, 2, existing_id);
+                            sqlite3_step(up_pend);
+                            sqlite3_finalize(up_pend);
+                        }
+                        sqlite3_finalize(fd);
+                        continue;
+                    }
+                    sqlite3_finalize(fd);
+                }
+            }
             if (b->pb_fast_hash && *b->pb_fast_hash) {
                 long long now_ts = (long long)time(NULL);
                 sqlite3_stmt *ins_b = NULL;
                 const char *ins_b_sql =
                     "INSERT INTO books_impl(title, author, firstauthor, series, numinseries,"
-                    " size, creationtime, updated, hidden, description)"
-                    " VALUES(?1, ?2, ?2, ?3, ?4, 0, ?5, ?5, 0, ?6)";
+                    " size, creationtime, updated, hidden, description, drive_file_id)"
+                    " VALUES(?1, ?2, ?2, ?3, ?4, 0, ?5, ?5, 0, ?6, ?7)";
                 if (sqlite3_prepare_v2(db, ins_b_sql, -1, &ins_b, NULL) == SQLITE_OK) {
                     sqlite3_bind_text(ins_b, 1, b->title ? b->title : "", -1, SQLITE_STATIC);
                     sqlite3_bind_text(ins_b, 2, b->authors ? b->authors : "", -1, SQLITE_STATIC);
@@ -751,6 +784,7 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                     else sqlite3_bind_null(ins_b, 4);
                     sqlite3_bind_int64(ins_b, 5, now_ts);
                     sqlite3_bind_text(ins_b, 6, b->description ? b->description : "", -1, SQLITE_STATIC);
+                    sqlite3_bind_text(ins_b, 7, b->drive_file_id ? b->drive_file_id : "", -1, SQLITE_STATIC);
                     if (sqlite3_step(ins_b) == SQLITE_DONE) {
                         long long new_id = sqlite3_last_insert_rowid(db);
                         const char *fname = (b->pb_cloud_filename && *b->pb_cloud_filename)

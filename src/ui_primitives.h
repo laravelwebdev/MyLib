@@ -132,4 +132,31 @@ static inline bool require_network() {
     return true;
 }
 
+static inline void draw_reload_badge(int cx, int cy, int r) {
+    DrawCircle(cx, cy, r, BLACK);
+    DrawCircle(cx, cy, r - 2, WHITE);
+    int ir = r - 7;
+    if (ir < 4) ir = 4;
+    const double pi = 3.14159265358979323846;
+    const int steps = 18;
+    int px = 0, py = 0;
+    for (int i = 0; i <= steps; ++i) {
+        double ang = (-40.0 + (290.0 * i) / steps) * pi / 180.0;
+        int x = cx + static_cast<int>(std::lround(std::cos(ang) * ir));
+        int y = cy + static_cast<int>(std::lround(std::sin(ang) * ir));
+        if (i > 0) {
+            DrawLine(px, py, x, y, BLACK);
+            DrawLine(px + 1, py, x + 1, y, BLACK);
+        }
+        px = x;
+        py = y;
+    }
+    /* Arrow head at end of arc */
+    double end_a = -40.0 * pi / 180.0;
+    int ax = cx + static_cast<int>(std::lround(std::cos(end_a) * ir));
+    int ay = cy + static_cast<int>(std::lround(std::sin(end_a) * ir));
+    DrawLine(ax, ay, ax - 6, ay - 2, BLACK);
+    DrawLine(ax, ay, ax - 1, ay - 7, BLACK);
+}
+
 #endif /* MYLIB_UI_PRIMITIVES_H */
