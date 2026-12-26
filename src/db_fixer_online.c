@@ -1857,8 +1857,8 @@ static int download_url_to_file(const char *url, const char *out_path)
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
 
-    /* Always decode JPEG & PNG to 8-bit grayscale (compositing alpha on white)
-       and center-crop/resize to standard PocketBook 436x656 (2:3) cover size. */
+    /* Always decode JPEG & PNG to 8-bit grayscale (compositing alpha on white).
+       Preserve original aspect ratio without cropping; only downscale if taller than 656px. */
     int ok = 0;
     int iw = 0, ih = 0, ic = 0;
     unsigned char *ga = stbi_load_from_memory(
@@ -1873,28 +1873,18 @@ static int download_url_to_file(const char *url, const char *out_path)
                 unsigned int a = ga[pi * 2 + 1];
                 gray[pi] = (unsigned char)((g * a + 255U * (255U - a) + 127U) / 255U);
             }
-            const int dst_w = 436;
-            const int dst_h = 656;
-            if (iw == dst_w && ih == dst_h) {
-                ok = stbi_write_png(tmp, dst_w, dst_h, 1, gray, dst_w);
+            const int max_h = 656;
+            if (ih <= max_h) {
+                ok = stbi_write_png(tmp, iw, ih, 1, gray, iw);
             } else {
-                int crop_x = 0, crop_y = 0, crop_w = iw, crop_h = ih;
-                long long lhs = (long long)iw * dst_h;
-                long long rhs = (long long)ih * dst_w;
-                if (lhs > rhs) {
-                    crop_w = (int)(rhs / dst_h);
-                    if (crop_w < 1) crop_w = 1;
-                    crop_x = (iw - crop_w) / 2;
-                } else if (lhs < rhs) {
-                    crop_h = (int)(lhs / dst_w);
-                    if (crop_h < 1) crop_h = 1;
-                    crop_y = (ih - crop_h) / 2;
-                }
+                int dst_h = max_h;
+                int dst_w = (int)(((long long)iw * dst_h + ih / 2) / ih);
+                if (dst_w < 1) dst_w = 1;
                 unsigned char *dst = (unsigned char *)malloc((size_t)dst_w * (size_t)dst_h);
                 if (dst) {
                     int dy, dx;
                     for (dy = 0; dy < dst_h; ++dy) {
-                        int sy_fp = crop_y * 256 + (int)(((long long)dy * crop_h * 256) / dst_h);
+                        int sy_fp = (int)(((long long)dy * ih * 256) / dst_h);
                         int sy0 = sy_fp >> 8;
                         int fy = sy_fp & 255;
                         int sy1;
@@ -1907,7 +1897,7 @@ static int download_url_to_file(const char *url, const char *out_path)
                         row1 = gray + (size_t)sy1 * (size_t)iw;
                         drow = dst + (size_t)dy * (size_t)dst_w;
                         for (dx = 0; dx < dst_w; ++dx) {
-                            int sx_fp = crop_x * 256 + (int)(((long long)dx * crop_w * 256) / dst_w);
+                            int sx_fp = (int)(((long long)dx * iw * 256) / dst_w);
                             int sx0 = sx_fp >> 8;
                             int fx = sx_fp & 255;
                             int sx1, top, bot;

@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dirent.h>
 #include <string>
 #include <sys/stat.h>
@@ -51,17 +52,23 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
     int sstride = (src->scanline >= min_stride) ? src->scanline : min_stride;
     if (src->depth == 8 && sw == dst_w && sh == dst_h) return src;
 
-    int crop_x = 0, crop_y = 0, crop_w = sw, crop_h = sh;
+    // Fit full height (never crop top/bottom):
+    // - narrower image: scale full height, center horizontally with white padding left & right
+    // - wider image: scale full height, center-crop left & right equally
+    int crop_x = 0, crop_w = sw;
+    int draw_x = 0, draw_w = dst_w;
     long long lhs = static_cast<long long>(sw) * dst_h;
     long long rhs = static_cast<long long>(sh) * dst_w;
     if (lhs > rhs) {
+        // Wider than target box: crop left & right equally
         crop_w = static_cast<int>(rhs / dst_h);
         if (crop_w < 1) crop_w = 1;
         crop_x = (sw - crop_w) / 2;
     } else if (lhs < rhs) {
-        crop_h = static_cast<int>(lhs / dst_w);
-        if (crop_h < 1) crop_h = 1;
-        crop_y = (sh - crop_h) / 2;
+        // Narrower/taller than target box: pad white left & right equally
+        draw_w = static_cast<int>(lhs / sh);
+        if (draw_w < 1) draw_w = 1;
+        draw_x = (dst_w - draw_w) / 2;
     }
 
     size_t out_bytes = 8 + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) + 16;
@@ -72,10 +79,13 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
     dst->depth = 8;
     dst->scanline = static_cast<unsigned short>(dst_w);
 
+    // Fill canvas with pure white so left/right margins are clean
+    std::memset(dst->data, 0xFF, static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h));
+
     const unsigned char *sdata = src->data;
     unsigned char *ddata = dst->data;
     for (int dy = 0; dy < dst_h; ++dy) {
-        int sy_fp = crop_y * 256 + static_cast<int>((static_cast<long long>(dy) * crop_h * 256) / dst_h);
+        int sy_fp = static_cast<int>((static_cast<long long>(dy) * sh * 256) / dst_h);
         int sy0 = sy_fp >> 8;
         int fy = sy_fp & 255;
         if (sy0 >= sh) sy0 = sh - 1;
@@ -83,8 +93,8 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
         const unsigned char *row0 = sdata + sy0 * sstride;
         const unsigned char *row1 = sdata + sy1 * sstride;
         unsigned char *drow = ddata + dy * dst_w;
-        for (int dx = 0; dx < dst_w; ++dx) {
-            int sx_fp = crop_x * 256 + static_cast<int>((static_cast<long long>(dx) * crop_w * 256) / dst_w);
+        for (int dx = 0; dx < draw_w; ++dx) {
+            int sx_fp = crop_x * 256 + static_cast<int>((static_cast<long long>(dx) * crop_w * 256) / draw_w);
             int sx0 = sx_fp >> 8;
             int fx = sx_fp & 255;
             if (sx0 >= sw) sx0 = sw - 1;
@@ -95,7 +105,7 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
             int g11 = sample_cover_gray(row1, sx1, bpp);
             int top = g00 * (256 - fx) + g01 * fx;
             int bot = g10 * (256 - fx) + g11 * fx;
-            drow[dx] = static_cast<unsigned char>((top * (256 - fy) + bot * fy) >> 16);
+            drow[draw_x + dx] = static_cast<unsigned char>((top * (256 - fy) + bot * fy) >> 16);
         }
     }
     std::free(src);
