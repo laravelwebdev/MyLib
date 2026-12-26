@@ -323,7 +323,7 @@ static bool use_soft_update = false;
 static int g_soft_refresh_count = 0;
 
 static void eink_flush(bool force_full = false) {
-    if (force_full || g_soft_refresh_count >= 10) {
+    if (force_full || g_soft_refresh_count >= 20) {
         g_soft_refresh_count = 0;
         use_soft_update = false;
         FullUpdate();

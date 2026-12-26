@@ -66,7 +66,7 @@ static void draw_ui() {
             SetFont(f_small, BLACK);
             DrawTextRect(ax + 8, ay + 146, cell_w - 16, 44, "", ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
         }
-        FullUpdate();
+        eink_flush(false);
         return;
     }
 
@@ -115,7 +115,7 @@ static void draw_ui() {
         std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", gallery_page + 1, total_pages);
         SetFont(f_small, BLACK);
         DrawTextRect(230, py, W - 460, 52, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
-        FullUpdate();
+        eink_flush(false);
         return;
     }
 
