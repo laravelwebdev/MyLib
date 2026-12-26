@@ -643,10 +643,14 @@ static void db_watch_timer() {
 }
 
 static void on_gdrive_progress(int pct, const char *step) {
+    static int s_last_pct = -1;
     g_dl_book_pct = pct;
     g_dl_book_msg = step ? step : "Downloading...";
-    use_soft_update = true;
-    draw_ui();
+    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct - s_last_pct >= 10) {
+        s_last_pct = (pct >= 100) ? -1 : pct;
+        use_soft_update = true;
+        draw_ui();
+    }
 }
 
 static void launch_cloud_download(const BookItem &b) {
@@ -688,10 +692,14 @@ static void open_book_idx(int idx) {
 }
 
 static void on_sync_progress(int pct, const char *step) {
+    static int s_last_pct = -1;
     g_sync_pct = pct;
     g_sync_step = step ? step : "";
-    g_soft_refresh_count = 0; // force smooth live progress bar update
-    draw_ui();
+    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct - s_last_pct >= 10) {
+        s_last_pct = (pct >= 100) ? -1 : pct;
+        use_soft_update = true;
+        draw_ui();
+    }
 }
 
 static int main_handler(int type, int par1, int par2) {

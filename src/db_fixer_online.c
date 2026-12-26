@@ -800,7 +800,23 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                             sqlite3_bind_int64(ins_f, 1, new_id);
                             sqlite3_bind_text(ins_f, 2, fname, -1, SQLITE_STATIC);
                             sqlite3_bind_int64(ins_f, 3, now_ts);
-                            sqlite3_bind_text(ins_f, 4, b->pb_fast_hash, -1, SQLITE_STATIC);
+                            unsigned char hash_blob[16];
+                            int blob_ok = 0;
+                            if (b->pb_fast_hash && strlen(b->pb_fast_hash) == 32) {
+                                blob_ok = 1;
+                                for (int hi = 0; hi < 16; ++hi) {
+                                    unsigned int byte_val = 0;
+                                    if (sscanf(b->pb_fast_hash + hi * 2, "%2x", &byte_val) != 1) {
+                                        blob_ok = 0;
+                                        break;
+                                    }
+                                    hash_blob[hi] = (unsigned char)byte_val;
+                                }
+                            }
+                            if (blob_ok)
+                                sqlite3_bind_blob(ins_f, 4, hash_blob, 16, SQLITE_TRANSIENT);
+                            else
+                                sqlite3_bind_text(ins_f, 4, b->pb_fast_hash, -1, SQLITE_STATIC);
                             sqlite3_bind_text(ins_f, 5, ext, -1, SQLITE_STATIC);
                             sqlite3_step(ins_f);
                             sqlite3_finalize(ins_f);

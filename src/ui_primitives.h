@@ -124,9 +124,12 @@ static inline void draw_checkbox(int x, int y, int size, bool checked) {
 }
 
 static inline bool require_network() {
-    if (QueryNetwork() <= 0) {
+    int qn = QueryNetwork();
+    bool wifi_up = (std::system("grep -q '^up$' /sys/class/net/wlan0/operstate 2>/dev/null") == 0);
+    if (qn <= 0 && !wifi_up) {
         Message(ICON_WARNING, "No Internet Connection",
-                "Please connect to Wi-Fi and try again.", 2500);
+                "Please connect to Wi-Fi and try again.", 3000);
+        SoftUpdate();
         return false;
     }
     return true;
