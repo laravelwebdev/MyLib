@@ -1,13 +1,13 @@
 static void draw_collection_popup(int W, int dock_y) {
-    int pw = std::min(W - 96, 860);
+    int pw = std::min(W - 88, 900);
     int rows = std::min(8, static_cast<int>(g_collections.size()));
-    int row_h = 72;
+    int row_h = 86;
     int ph = 216 + (rows > 0 ? rows * row_h : row_h) + 28;
     if (ph > dock_y - 60) ph = dock_y - 60;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_coll_box = {px, py, pw, ph};
-    r_coll_close = {px + pw - 92, py + 14, 68, 60};
+    r_coll_close = {px + pw - 96, py + 12, 76, 68};
 
     FillArea(px, py, pw, ph, WHITE);
     DrawRect(px, py, pw, ph, BLACK);
@@ -18,8 +18,8 @@ static void draw_collection_popup(int W, int dock_y) {
     DrawTextRect(r_coll_close.x, r_coll_close.y, r_coll_close.w, r_coll_close.h, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
     int iy = py + 92;
-    int ih = 68;
-    int btn_w = 148;
+    int ih = 72;
+    int btn_w = 156;
     r_coll_input_box = {px + 38, iy, pw - 76 - btn_w - 16, ih};
     r_coll_add_btn = {px + pw - 38 - btn_w, iy, btn_w, ih};
 
@@ -54,12 +54,12 @@ static void draw_collection_popup(int W, int dock_y) {
             r_coll_rows[i] = {px + 38, ry + i * row_h, pw - 76, row_h};
             if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y + 1, r_coll_rows[i].w, row_h - 2, 0xF5F5F5);
             DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, 0xEAEAEA);
-            int cb_sz = 30;
+            int cb_sz = 44;
             int cb_x = r_coll_rows[i].x + 14;
             int cb_y = r_coll_rows[i].y + (row_h - cb_sz) / 2;
             draw_checkbox(cb_x, cb_y, cb_sz, in_coll);
             SetFont(f_small, BLACK);
-            DrawTextRect(cb_x + cb_sz + 16, r_coll_rows[i].y, r_coll_rows[i].w - cb_sz - 120, row_h,
+            DrawTextRect(cb_x + cb_sz + 20, r_coll_rows[i].y, r_coll_rows[i].w - cb_sz - 128, row_h,
                          g_collections[i].label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             char cb[24];
             std::snprintf(cb, sizeof(cb), "%d", g_collections[i].count);
@@ -72,6 +72,60 @@ static void draw_collection_popup(int W, int dock_y) {
 
 static void draw_cover_popups(int W, int dock_y) {
     if (show_coll_popup) draw_collection_popup(W, dock_y);
+}
+
+static void draw_detail_quote_section(int W, int q_top, int q_h) {
+    int mx = 56;
+    r_quote_box = {mx, q_top, W - mx * 2, q_h};
+    FillArea(mx, q_top, W - mx * 2, q_h, WHITE);
+    const BookQuote &q = kBookQuotes[g_quote_idx % kNumQuotes];
+    std::string qt = std::string("\"") + q.text + "\"";
+    std::string qa = std::string("— ") + q.author;
+    SetFont(f_small, BLACK);
+    DrawTextRect(mx + 24, q_top + 16, W - mx * 2 - 48, 40, qt.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    SetFont(f_tiny, MGRAY);
+    DrawTextRect(mx + 24, q_top + 64, W - mx * 2 - 48, 32, qa.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+}
+
+static void draw_detail_desc_section(int W, int dock_y, int idx, int syn_y) {
+    int mx = 56;
+    FillArea(mx - 4, syn_y, W - mx * 2 + 24, std::max(0, dock_y - syn_y - 46), WHITE);
+    DrawLine(mx, syn_y, W - mx, syn_y, BLACK);
+    SetFont(f_label, DGRAY);
+    DrawString(mx, syn_y + 20, "DESCRIPTION");
+
+    const std::string &syn_txt = get_book_synopsis(idx);
+    int syn_top = syn_y + 62;
+    int syn_h = dock_y - syn_top - 56;
+    int syn_w = W - mx * 2;
+    r_desc_box = {mx, syn_top, syn_w, std::max(0, syn_h)};
+    if (syn_h > 60) {
+        SetFont(f_small, BLACK);
+        int line_h = 44;
+        auto dlines = wrap_words_into_lines(syn_txt, syn_w - 20);
+        int vis_lines = std::max(1, syn_h / line_h);
+        int total_lines = static_cast<int>(dlines.size());
+        g_desc_max_scroll = std::max(0, total_lines - vis_lines);
+        if (g_desc_scroll_line > g_desc_max_scroll) g_desc_scroll_line = g_desc_max_scroll;
+        if (g_desc_scroll_line < 0) g_desc_scroll_line = 0;
+
+        draw_justified_lines(mx, syn_top, syn_w - 20, line_h, dlines, g_desc_scroll_line, vis_lines);
+
+        // Subtle scrollbar indicator & scroll hint when description overflows
+        if (g_desc_max_scroll > 0) {
+            int sb_x = W - mx + 10;
+            int sb_h = vis_lines * line_h;
+            fill_round_rect(sb_x, syn_top, 6, sb_h, 3, 0xE2E2E2);
+            int th_h = std::max(44, (sb_h * vis_lines) / total_lines);
+            int th_y = syn_top + ((sb_h - th_h) * g_desc_scroll_line) / g_desc_max_scroll;
+            fill_round_rect(sb_x, th_y, 6, th_h, 3, BLACK);
+
+            char scb[32];
+            std::snprintf(scb, sizeof(scb), "%d/%d", g_desc_scroll_line + vis_lines, total_lines);
+            SetFont(f_tiny, MGRAY);
+            DrawTextRect(W - mx - 140, syn_y + 12, 140, 32, scb, ALIGN_RIGHT | VALIGN_MIDDLE);
+        }
+    }
 }
 
 static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
@@ -249,55 +303,11 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     // Clean borderless random quote strip above DESCRIPTION (tap to cycle)
     int q_top = hy + hh + 12;
     int q_h = 116;
-    r_quote_box = {mx, q_top, W - mx * 2, q_h};
-    {
-        const BookQuote &q = kBookQuotes[g_quote_idx % kNumQuotes];
-        std::string qt = std::string("\"") + q.text + "\"";
-        std::string qa = std::string("— ") + q.author;
-        SetFont(f_small, BLACK);
-        DrawTextRect(mx + 24, q_top + 16, W - mx * 2 - 48, 40, qt.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
-        SetFont(f_tiny, MGRAY);
-        DrawTextRect(mx + 24, q_top + 64, W - mx * 2 - 48, 32, qa.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
-    }
+    draw_detail_quote_section(W, q_top, q_h);
 
     // Lower section: Justified scrollable DESCRIPTION
     int syn_y = q_top + q_h + 12;
-    DrawLine(mx, syn_y, W - mx, syn_y, BLACK);
-    SetFont(f_label, DGRAY);
-    DrawString(mx, syn_y + 20, "DESCRIPTION");
-
-    const std::string &syn_txt = get_book_synopsis(idx);
-    int syn_top = syn_y + 62;
-    int syn_h = dock_y - syn_top - 56;
-    int syn_w = W - mx * 2;
-    r_desc_box = {mx, syn_top, syn_w, std::max(0, syn_h)};
-    if (syn_h > 60) {
-        SetFont(f_small, BLACK);
-        int line_h = 44;
-        auto dlines = wrap_words_into_lines(syn_txt, syn_w - 20);
-        int vis_lines = std::max(1, syn_h / line_h);
-        int total_lines = static_cast<int>(dlines.size());
-        g_desc_max_scroll = std::max(0, total_lines - vis_lines);
-        if (g_desc_scroll_line > g_desc_max_scroll) g_desc_scroll_line = g_desc_max_scroll;
-        if (g_desc_scroll_line < 0) g_desc_scroll_line = 0;
-
-        draw_justified_lines(mx, syn_top, syn_w - 20, line_h, dlines, g_desc_scroll_line, vis_lines);
-
-        // Subtle scrollbar indicator & scroll hint when description overflows
-        if (g_desc_max_scroll > 0) {
-            int sb_x = W - mx + 10;
-            int sb_h = vis_lines * line_h;
-            fill_round_rect(sb_x, syn_top, 6, sb_h, 3, 0xE2E2E2);
-            int th_h = std::max(44, (sb_h * vis_lines) / total_lines);
-            int th_y = syn_top + ((sb_h - th_h) * g_desc_scroll_line) / g_desc_max_scroll;
-            fill_round_rect(sb_x, th_y, 6, th_h, 3, BLACK);
-
-            char scb[32];
-            std::snprintf(scb, sizeof(scb), "%d/%d", g_desc_scroll_line + vis_lines, total_lines);
-            SetFont(f_tiny, MGRAY);
-            DrawTextRect(W - mx - 140, syn_y + 12, 140, 32, scb, ALIGN_RIGHT | VALIGN_MIDDLE);
-        }
-    }
+    draw_detail_desc_section(W, dock_y, idx, syn_y);
 
     // Subtle metadata footer line above dock
     if (idx >= 0 && idx < static_cast<int>(all_books.size())) {

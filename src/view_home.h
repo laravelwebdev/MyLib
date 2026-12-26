@@ -1,3 +1,59 @@
+static void draw_sync_options_modal(int W, int dock_y) {
+    int pw = std::min(W - 88, 900);
+    int row_h = 88;
+    int ph = 186 + row_h * 4 + 38;
+    int px = (W - pw) / 2;
+    int py = (dock_y - ph) / 2;
+    r_sync_box = {px, py, pw, ph};
+
+    // Uniform minimalist E-Ink modal matching COLLECTIONS popup
+    FillArea(px, py, pw, ph, WHITE);
+    DrawRect(px, py, pw, ph, BLACK);
+    DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
+
+    SetFont(f_med, BLACK);
+    DrawTextRect(px + 38, py + 20, pw - 140, 48, "SYNC & MAINTENANCE", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
+
+    const char *opt_labels[4] = {
+        "Sync Metadata (Redis)",
+        "Cleanup",
+        "Fix Progress Read",
+        "Download Missing Covers"
+    };
+    const char *opt_tags[4] = {"Online", "Local", "Local", "Online"};
+    bool opt_vals[4] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress, g_sync_opt_covers};
+    int ry0 = py + 96;
+    for (int i = 0; i < 4; ++i) {
+        r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
+        if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
+        DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
+        int cb_sz = 44;
+        int cb_x = r_sync_opts[i].x + 16;
+        int cb_y = r_sync_opts[i].y + (row_h - cb_sz) / 2;
+        draw_checkbox(cb_x, cb_y, cb_sz, opt_vals[i]);
+        SetFont(f_small, BLACK);
+        DrawTextRect(cb_x + cb_sz + 22, r_sync_opts[i].y, r_sync_opts[i].w - cb_sz - 170, row_h,
+                     opt_labels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        SetFont(f_tiny, MGRAY);
+        DrawTextRect(r_sync_opts[i].x + r_sync_opts[i].w - 130, r_sync_opts[i].y, 114, row_h,
+                     opt_tags[i], ALIGN_RIGHT | VALIGN_MIDDLE);
+    }
+
+    int bw = 176, bh = 64, by = py + ph - 88;
+    r_sync_cancel = {px + pw - 38 - bw * 2 - 18, by, bw, bh};
+    r_sync_primary = {px + pw - 38 - bw, by, bw, bh};
+    FillArea(r_sync_cancel.x, by, bw, bh, WHITE);
+    DrawRect(r_sync_cancel.x, by, bw, bh, LGRAY);
+    SetFont(f_small, BLACK);
+    DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
+
+    bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress || g_sync_opt_covers;
+    FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
+    SetFont(f_small, any_sel ? WHITE : DGRAY);
+    DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
+}
+
 static void draw_ui() {
     ClearScreen();
     int W = ScreenWidth();
@@ -121,14 +177,14 @@ static void draw_ui() {
 
     // NEW HOME (g_page == 0): 4x3 Book Grid with fixed-size category title + grouped count pill & 3 circular icon buttons
     int mx = 56;
-    int hdr_y = 18;
-    int btn_r = 28;
-    int btn_gap = 20;
-    int btn_cy = hdr_y + 32;
+    int hdr_y = 14;
+    int btn_r = 36;
+    int btn_gap = 22;
+    int btn_cy = hdr_y + btn_r + 2;
     int sync_cx = W - mx - btn_r;
     int stats_cx = sync_cx - btn_r * 2 - btn_gap;
     int search_cx = stats_cx - btn_r * 2 - btn_gap;
-    int hit_pad = 8;
+    int hit_pad = 10;
 
     r_books_badge = {sync_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_stats_btn   = {stats_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
@@ -145,8 +201,8 @@ static void draw_ui() {
     char cbuf[32];
     std::snprintf(cbuf, sizeof(cbuf), "%d book%s", total_items, total_items == 1 ? "" : "s");
     SetFont(f_tiny, DGRAY);
-    int pill_w = StringWidth(cbuf) + 32;
-    int pill_h = 40;
+    int pill_w = StringWidth(cbuf) + 34;
+    int pill_h = 46;
     int pill_x = search_cx - btn_r - 22 - pill_w;
     int pill_y = btn_cy - pill_h / 2;
     FillArea(pill_x, pill_y, pill_w, pill_h, 0xF5F5F5);
@@ -155,37 +211,37 @@ static void draw_ui() {
 
     // Left: <  ALL BOOKS ▾  >  (fixed large bold font, truncate with "..." instead of shrinking)
     int left_prev_x = mx - 12;
-    r_cat_prev = {left_prev_x, hdr_y, 52, 64};
+    r_cat_prev = {left_prev_x, hdr_y, 56, 74};
     draw_chevron_left(left_prev_x + 22, btn_cy, 10, BLACK);
 
     std::string cat_label = has_search
         ? ("SEARCH: " + upper_str(g_search_query))
         : upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
     int lbl_x = mx + 46;
-    int max_left_x = pill_x - 28;
+    int max_left_x = pill_x - 24;
     int max_cat_w = max_left_x - lbl_x - 36 - 48;
     if (max_cat_w < 140) max_cat_w = 140;
     SetFont(f_title, BLACK);
     int lw = std::min(max_cat_w, StringWidth(cat_label.c_str()));
-    DrawTextRect(lbl_x, hdr_y + 4, max_cat_w, 56, cat_label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    DrawTextRect(lbl_x, btn_cy - 28, max_cat_w, 56, cat_label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
     int caret_x = lbl_x + lw + 20;
     for (int r = 0; r < 8; ++r) {
         DrawLine(caret_x - (8 - r), btn_cy - 3 + r, caret_x + (8 - r), btn_cy - 3 + r, BLACK);
     }
     int next_x = caret_x + 26;
-    r_cat_next = {next_x - 6, hdr_y, 52, 64};
+    r_cat_next = {next_x - 6, hdr_y, 56, 74};
     draw_chevron_right(next_x + 18, btn_cy, 10, BLACK);
 
-    r_cat_label_btn = {lbl_x - 4, hdr_y, (caret_x + 14) - (lbl_x - 4), 64};
+    r_cat_label_btn = {lbl_x - 4, hdr_y, (caret_x + 14) - (lbl_x - 4), 74};
 
-    DrawLine(mx, 96, W - mx, 96, LGRAY);
+    DrawLine(mx, 102, W - mx, 102, LGRAY);
 
     // 4x3 Book Cover Grid — pure covers without titles underneath (Opsi 1, exact 2:3 ratio)
     int cols = 4;
     int gw = 248, gh = 372, row_gap = 38;
     int gx_gap = (W - mx * 2 - cols * gw) / (cols - 1);
-    int gx0 = mx, gy0 = 122;
+    int gx0 = mx, gy0 = 124;
     int total_pages = std::max(1, (total_items + 11) / 12);
     if (gallery_page >= total_pages) gallery_page = total_pages - 1;
     int start = gallery_page * 12;
@@ -226,171 +282,10 @@ static void draw_ui() {
     DrawTextRect(W / 2 - 140, py, 280, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 
     if (g_sync_state == 1) {
-        int pw = std::min(W - 96, 860);
-        int ph = 502;
-        int px = (W - pw) / 2;
-        int py = (dock_y - ph) / 2;
-
-        // Uniform minimalist E-Ink modal matching COLLECTIONS popup
-        FillArea(px, py, pw, ph, WHITE);
-        DrawRect(px, py, pw, ph, BLACK);
-        DrawRect(px + 1, py + 1, pw - 2, ph - 2, BLACK);
-
-        SetFont(f_med, BLACK);
-        DrawTextRect(px + 38, py + 20, pw - 140, 48, "SYNC & MAINTENANCE", ALIGN_LEFT | VALIGN_MIDDLE);
-        DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
-
-        const char *opt_labels[4] = {
-            "Sync Metadata (Redis)",
-            "Cleanup",
-            "Fix Progress Read",
-            "Download Missing Covers"
-        };
-        const char *opt_tags[4] = {"Online", "Local", "Local", "Online"};
-        bool opt_vals[4] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress, g_sync_opt_covers};
-        int row_h = 72;
-        int ry0 = py + 96;
-        for (int i = 0; i < 4; ++i) {
-            r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
-            if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
-            DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
-            int cb_sz = 32;
-            int cb_x = r_sync_opts[i].x + 16;
-            int cb_y = r_sync_opts[i].y + (row_h - cb_sz) / 2;
-            draw_checkbox(cb_x, cb_y, cb_sz, opt_vals[i]);
-            SetFont(f_small, BLACK);
-            DrawTextRect(cb_x + cb_sz + 18, r_sync_opts[i].y, r_sync_opts[i].w - cb_sz - 148, row_h,
-                         opt_labels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-            SetFont(f_tiny, MGRAY);
-            DrawTextRect(r_sync_opts[i].x + r_sync_opts[i].w - 110, r_sync_opts[i].y, 94, row_h,
-                         opt_tags[i], ALIGN_RIGHT | VALIGN_MIDDLE);
-        }
-
-        int bw = 160, bh = 58, by = py + ph - 82;
-        r_sync_cancel = {px + pw - 38 - bw * 2 - 18, by, bw, bh};
-        r_sync_primary = {px + pw - 38 - bw, by, bw, bh};
-        FillArea(r_sync_cancel.x, by, bw, bh, WHITE);
-        DrawRect(r_sync_cancel.x, by, bw, bh, LGRAY);
-        SetFont(f_small, BLACK);
-        DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
-
-        bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress || g_sync_opt_covers;
-        FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
-        SetFont(f_small, any_sel ? WHITE : DGRAY);
-        DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
+        draw_sync_options_modal(W, dock_y);
     }
 
     draw_cover_popups(W, dock_y);
-
-    if (show_cat_picker) {
-        int pw = W - 112;
-        int ph = std::min(dock_y - 160, 1180);
-        int px = (W - pw) / 2;
-        int py = (dock_y - ph) / 2;
-        r_picker_close = {px + pw - 96, py + 12, 84, 72};
-
-        draw_modal_frame(px, py, pw, ph);
-
-        SetFont(f_title, BLACK);
-        DrawTextRect(px + 38, py + 24, pw - 150, 52, "FILTER & BROWSE", ALIGN_LEFT | VALIGN_MIDDLE);
-        DrawTextRect(px + pw - 86, py + 20, 56, 56, "X", ALIGN_CENTER | VALIGN_MIDDLE);
-
-        // 2-row Pill Selector:
-        // Row 1: All & Status (0) | Favorites (4) | Collections (5)
-        // Row 2: Genre (1)        | Series (2)    | Author (3)
-        static const int tab_ids[6] = {0, 4, 5, 1, 2, 3};
-        static const char *tab_names[6] = {"All & Status", "Favorites", "Collections", "Genre", "Series", "Author"};
-        int pill_y0 = py + 104;
-        int pill_gap_x = 18;
-        int pill_gap_y = 16;
-        int pill_h = 56;
-        int pill_w = (pw - 76 - pill_gap_x * 2) / 3;
-        DrawLine(px + 38, py + 84, px + pw - 38, py + 84, LGRAY);
-        for (int s = 0; s < 6; ++s) {
-            int row = s / 3;
-            int col = s % 3;
-            int tx = px + 38 + col * (pill_w + pill_gap_x);
-            int ty = pill_y0 + row * (pill_h + pill_gap_y);
-            int tid = tab_ids[s];
-            r_picker_tabs[tid] = {tx, ty, pill_w, pill_h};
-            bool active = (g_picker_tab == tid);
-            int rad = pill_h / 2;
-            if (active) {
-                FillArea(tx + rad, ty, pill_w - rad * 2, pill_h, BLACK);
-                DrawCircle(tx + rad, ty + rad, rad, BLACK);
-                DrawCircle(tx + pill_w - rad, ty + rad, rad, BLACK);
-            } else {
-                FillArea(tx, ty, pill_w, pill_h, WHITE);
-                DrawRect(tx, ty, pill_w, pill_h, LGRAY);
-            }
-            SetFont(f_small, active ? WHITE : BLACK);
-            DrawTextRect(tx, ty, pill_w, pill_h, tab_names[s], ALIGN_CENTER | VALIGN_MIDDLE);
-        }
-        int tab_y = pill_y0 + pill_h * 2 + pill_gap_y + 18;
-        DrawLine(px + 38, tab_y, px + pw - 38, tab_y, LGRAY);
-
-        const auto &list = (g_picker_tab == 1) ? g_cat_genre
-                         : ((g_picker_tab == 2) ? g_cat_series
-                         : ((g_picker_tab == 3) ? g_cat_authors
-                         : ((g_picker_tab == 4) ? g_cat_favs
-                         : ((g_picker_tab == 5) ? g_collections : g_cat_status))));
-        int per_page = 10;
-        int tp = std::max(1, static_cast<int>((list.size() + per_page - 1) / per_page));
-        if (g_picker_page >= tp) g_picker_page = tp - 1;
-        int st_idx = g_picker_page * per_page;
-
-        int ry0 = tab_y + 16;
-        int ftr_h = 84;
-        int rh = (ph - (ry0 - py) - ftr_h) / per_page;
-        for (int i = 0; i < per_page; ++i) {
-            int ry = ry0 + i * rh;
-            r_picker_del[i] = {0, 0, 0, 0};
-            if (st_idx + i < static_cast<int>(list.size())) {
-                const CatEntry &ce = list[st_idx + i];
-                int del_w = (g_picker_tab == 5) ? 74 : 0;
-                r_picker_rows[i] = {px + 20, ry, pw - 40 - del_w - (del_w ? 12 : 0), rh};
-                bool sel = (ce.key == g_active_cat_key);
-                if (sel) FillArea(px + 20, ry + 2, pw - 40 - del_w, rh - 4, 0xF0F0F0);
-                SetFont(sel ? f_med : f_small, BLACK);
-                int label_h = sel ? 32 : 28;
-                DrawTextRect(px + 42, ry + (rh - label_h) / 2, pw - 260 - del_w, label_h + 8,
-                             ce.label.c_str(), ALIGN_LEFT | DOTS);
-                char cntb[32];
-                std::snprintf(cntb, sizeof(cntb), "%d book%s", ce.count, ce.count == 1 ? "" : "s");
-                SetFont(f_tiny, MGRAY);
-                int cw = StringWidth(cntb);
-                DrawTextRect(px + pw - 42 - del_w - (del_w ? 12 : 0) - cw, ry, cw, rh,
-                             cntb, ALIGN_RIGHT | VALIGN_MIDDLE);
-                if (g_picker_tab == 5) {
-                    int btn_h = 44;
-                    r_picker_del[i] = {px + pw - 38 - del_w, ry + (rh - btn_h) / 2, del_w, btn_h};
-                    DrawRect(r_picker_del[i].x, r_picker_del[i].y, r_picker_del[i].w, r_picker_del[i].h, LGRAY);
-                    SetFont(f_small, MGRAY);
-                    DrawTextRect(r_picker_del[i].x, r_picker_del[i].y, r_picker_del[i].w, r_picker_del[i].h,
-                                 "x", ALIGN_CENTER | VALIGN_MIDDLE);
-                }
-                if (i < per_page - 1) DrawLine(px + 38, ry + rh, px + pw - 38, ry + rh, 0xEAEAEA);
-            } else {
-                r_picker_rows[i] = {0, 0, 0, 0};
-            }
-        }
-
-        // Pagination footer
-        int ftr_y = py + ph - ftr_h;
-        DrawLine(px + 30, ftr_y, px + pw - 30, ftr_y, LGRAY);
-        r_picker_prev = {px + 30, ftr_y + 10, 170, ftr_h - 20};
-        r_picker_next = {px + pw - 200, ftr_y + 10, 170, ftr_h - 20};
-        int cp = (g_picker_page > 0) ? BLACK : MGRAY;
-        int cn = (g_picker_page + 1 < tp) ? BLACK : MGRAY;
-        SetFont(f_small, cp);
-        DrawTextRect(px + 42, ftr_y + 10, 150, ftr_h - 20, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
-        SetFont(f_small, cn);
-        DrawTextRect(px + pw - 192, ftr_y + 10, 150, ftr_h - 20, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
-        char pb[32];
-        std::snprintf(pb, sizeof(pb), "Page %d of %d", g_picker_page + 1, tp);
-        SetFont(f_small, BLACK);
-        DrawTextRect(px + pw / 2 - 120, ftr_y + 10, 240, ftr_h - 20, pb, ALIGN_CENTER | VALIGN_MIDDLE);
-    }
 
     eink_flush(false);
 }

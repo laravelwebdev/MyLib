@@ -49,12 +49,7 @@ static inline void fill_round_rect(int x, int y, int w, int h, int r, int color)
         FillArea(x, y, w, h, color);
         return;
     }
-    FillArea(x + r, y, w - 2 * r, h, color);
-    FillArea(x, y + r, w, h - 2 * r, color);
-    DrawCircle(x + r, y + r, r, color);
-    DrawCircle(x + w - r - 1, y + r, r, color);
-    DrawCircle(x + r, y + h - r - 1, r, color);
-    DrawCircle(x + w - r - 1, y + h - r - 1, r, color);
+    DrawRectRound(x, y, w, h, r, color);
 }
 
 static inline void draw_progress_bar(int x, int y, int w, int h, int pct) {

@@ -88,9 +88,9 @@ static void draw_page_dots(int W, int dock_y, int active) {
 }
 
 static void draw_stats_home_btn(int W, int cy) {
-    int btn_r = 28;
+    int btn_r = 36;
     int cx = W - 56 - btn_r;
-    int pad = 8;
+    int pad = 10;
     r_stats_back = {cx - btn_r - pad, cy - btn_r - pad, (btn_r + pad) * 2, (btn_r + pad) * 2};
     draw_circle_icon_btn(cx, cy, btn_r, 3, false);
 }
@@ -106,9 +106,9 @@ static void draw_streak_page(int W, int dock_y) {
     SetFont(f_title, BLACK);
     DrawString(mx, y, "STREAK");
     SetFont(f_title, MGRAY);
-    DrawTextRect(W - mx - 76 - 160, y, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+    DrawTextRect(W - mx - 96 - 160, y, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
     draw_stats_home_btn(W, y + 26);
-    DrawLine(mx, y + 72, W - mx, y + 72, BLACK);
+    DrawLine(mx, y + 78, W - mx, y + 78, BLACK);
 
     // Elevated rounded 2-column KPI header card
     int cy = y + 92;
@@ -228,21 +228,21 @@ static void draw_streak_page(int W, int dock_y) {
 
 static void draw_calendar_page(int W, int dock_y) {
     int mx = 40;
-    int hy = 28;
-    int home_cx = W - 56 - 28;
-    r_cal_prev = {mx, hy, 96, 72};
-    r_cal_next = {home_cx - 28 - 84, hy, 72, 72};
-    draw_chevron_left(mx + 40, hy + 36, 12, BLACK);
-    draw_chevron_right(r_cal_next.x + r_cal_next.w / 2, hy + 36, 12, BLACK);
-    draw_stats_home_btn(W, hy + 36);
+    int hy = 24;
+    int home_cx = W - 56 - 36;
+    r_cal_prev = {mx, hy, 96, 80};
+    r_cal_next = {home_cx - 36 - 88, hy, 76, 80};
+    draw_chevron_left(mx + 40, hy + 40, 12, BLACK);
+    draw_chevron_right(r_cal_next.x + r_cal_next.w / 2, hy + 40, 12, BLACK);
+    draw_stats_home_btn(W, hy + 40);
 
     char mhdr[64];
     std::snprintf(mhdr, sizeof(mhdr), "%s %d", kMonthUpper[g_cal_stats.month - 1], g_cal_stats.year);
     SetFont(f_title, BLACK);
-    DrawTextRect(mx + 96, hy, r_cal_next.x - (mx + 96) - 8, 72, mhdr, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    DrawTextRect(mx + 96, hy, r_cal_next.x - (mx + 96) - 8, 80, mhdr, ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
 
     // Weekday strip
-    int wy = hy + 84;
+    int wy = hy + 90;
     int cw = (W - mx * 2) / 7;
     SetFont(f_small, MGRAY);
     for (int i = 0; i < 7; ++i) {
@@ -341,7 +341,7 @@ static void draw_year_page(int W, int dock_y) {
     SetFont(f_title, BLACK);
     DrawString(mx, hy, "BOOKS FINISHED");
     SetFont(f_title, MGRAY);
-    DrawTextRect(W - mx - 76 - 160, hy, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+    DrawTextRect(W - mx - 96 - 160, hy, 148, 56, ybuf, ALIGN_RIGHT | VALIGN_MIDDLE);
     draw_stats_home_btn(W, hy + 26);
     SetFont(f_small, MGRAY);
     DrawString(mx, hy + 60, sub);

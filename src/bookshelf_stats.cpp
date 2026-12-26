@@ -276,13 +276,8 @@ static std::vector<CatEntry> g_cat_favs;
 static std::vector<CatEntry> g_collections;
 static std::string g_active_cat_key = "ALL BOOKS";
 static std::string g_active_cat_label = "ALL BOOKS";
-static bool show_cat_picker = false;
-static int g_picker_tab = 0;   // 0=Status, 1=Genre, 2=Series, 3=Author, 4=Fav, 5=Coll
-static int g_picker_page = 0;
-static Rect r_picker_tabs[6];
-static Rect r_picker_rows[10];
-static Rect r_picker_del[10];
-static Rect r_picker_prev, r_picker_next, r_picker_close;
+static int g_list_kind = 0;    // 1=Genre, 2=Series, 3=Author, 5=Collections
+static int main_handler(int type, int par1, int par2);
 
 // Book detail / collection popup & search state
 static bool show_coll_popup = false;
@@ -302,9 +297,8 @@ static bool g_sync_opt_redis = true;
 static bool g_sync_opt_cleanup = true;
 static bool g_sync_opt_progress = true;
 static bool g_sync_opt_covers = false;
-static Rect r_sync_opts[4];
+static Rect r_sync_box, r_sync_opts[4];
 static Rect r_sync_primary, r_sync_cancel;
-static std::string g_active_font_family;
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
 static Rect r_app_slots[16];
@@ -566,7 +560,7 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
 
     // Update-available reload badge in top-left corner of cover
     if (!b.pending_fast_hash.empty()) {
-        int rr = hero ? 26 : 19;
+        int rr = hero ? 34 : 21;
         int rx = x + rr + (hero ? 14 : 10);
         int ry = y + rr + (hero ? 14 : 10);
         draw_reload_badge(rx, ry, rr);
@@ -661,84 +655,6 @@ static const std::string &get_book_synopsis(int idx) {
 #include "view_home.h"
 static bool g_app_visible = true;
 
-static std::string normalize_font_name(const char *raw) {
-    if (!raw || !raw[0]) return "";
-    std::string s(raw);
-    size_t a = 0, b = s.size();
-    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    s = s.substr(a, b - a);
-    size_t comma = s.find(',');
-    if (comma != std::string::npos) s.resize(comma);
-    size_t slash = s.rfind('/');
-    if (slash != std::string::npos) s = s.substr(slash + 1);
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-
-    static const char *kExts[4] = {".ttf", ".otf", ".ttc", ".pfb"};
-    std::string low = trim_lower(s);
-    for (const char *ext : kExts) {
-        size_t el = std::strlen(ext);
-        if (low.size() > el && low.compare(low.size() - el, el, ext) == 0) {
-            s.resize(s.size() - el);
-            low.resize(low.size() - el);
-            break;
-        }
-    }
-    static const char *kRegSuf[4] = {"-regular", " regular", "_regular", "-book"};
-    for (const char *suf : kRegSuf) {
-        size_t sl = std::strlen(suf);
-        if (low.size() > sl && low.compare(low.size() - sl, sl, suf) == 0) {
-            s.resize(s.size() - sl);
-            break;
-        }
-    }
-    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
-    return s;
-}
-
-static std::string detect_system_font_family() {
-    if (iconfig *cfg = GetGlobalConfig()) {
-        static const char *kCfgKeys[4] = {"menu.font", "font_family", "system.font", "font"};
-        for (const char *k : kCfgKeys) {
-            std::string cand = normalize_font_name(ReadString(cfg, k, ""));
-            if (!cand.empty()) return cand;
-        }
-    }
-    static const char *kThemeKeys[3] = {"menu.font", "font.default", "default"};
-    for (const char *k : kThemeKeys) {
-        if (ifont *tf = GetThemeFont(k, "")) {
-            std::string cand = normalize_font_name(tf->family && tf->family[0] ? tf->family : tf->name);
-            if (!cand.empty()) return cand;
-        }
-    }
-    return "LiberationSans";
-}
-
-static ifont *open_font_with_fallback(const std::string &family, int size, bool bold) {
-    if (bold) {
-        std::string cands[4] = {
-            family + "-Bold",
-            family + " Bold",
-            family + "B",
-            family
-        };
-        for (const auto &c : cands) {
-            if (!c.empty()) {
-                if (ifont *f = OpenFont(c.c_str(), size, 1)) return f;
-            }
-        }
-        if (ifont *f = OpenFont("LiberationSans-Bold", size, 1)) return f;
-        return OpenFont("LiberationSans", size, 1);
-    }
-    std::string cands[2] = {family, family + "-Regular"};
-    for (const auto &c : cands) {
-        if (!c.empty()) {
-            if (ifont *f = OpenFont(c.c_str(), size, 1)) return f;
-        }
-    }
-    return OpenFont("LiberationSans", size, 1);
-}
-
 static void close_app_fonts() {
     if (f_hdr)   { CloseFont(f_hdr);   f_hdr = nullptr; }
     if (f_title) { CloseFont(f_title); f_title = nullptr; }
@@ -748,17 +664,14 @@ static void close_app_fonts() {
     if (f_label) { CloseFont(f_label); f_label = nullptr; }
 }
 
-static void load_app_fonts(bool force = false) {
-    std::string fam = detect_system_font_family();
-    if (!force && fam == g_active_font_family && f_title != nullptr) return;
+static void load_app_fonts() {
     close_app_fonts();
-    f_hdr   = open_font_with_fallback(fam, 46, false);
-    f_title = open_font_with_fallback(fam, 48, true);
-    f_med   = open_font_with_fallback(fam, 38, false);
-    f_small = open_font_with_fallback(fam, 34, false);
-    f_tiny  = open_font_with_fallback(fam, 29, false);
-    f_label = open_font_with_fallback(fam, 27, true);
-    g_active_font_family = fam;
+    f_hdr   = OpenFont("LiberationSans", 46, 1);
+    f_title = OpenFont("LiberationSans-Bold", 48, 1);
+    f_med   = OpenFont("LiberationSans", 38, 1);
+    f_small = OpenFont("LiberationSans", 36, 1);
+    f_tiny  = OpenFont("LiberationSans", 33, 1);
+    f_label = OpenFont("LiberationSans-Bold", 31, 1);
 }
 
 static void on_gdrive_progress(int pct, const char *step) {
@@ -916,22 +829,244 @@ static void open_native_cover_menu(int x, int y) {
     OpenMenu(menu, 0, x, y, cover_menu_handler);
 }
 
+static const std::vector<CatEntry> &get_cat_list_by_kind(int kind) {
+    if (kind == 1) return g_cat_genre;
+    if (kind == 2) return g_cat_series;
+    if (kind == 3) return g_cat_authors;
+    if (kind == 4) return g_cat_favs;
+    if (kind == 5) return g_collections;
+    return g_cat_status;
+}
+
+static void open_native_category_list(int kind);
+
+static void category_list_handler(int action, int x, int y, int idx, int state) {
+    const auto &list = get_cat_list_by_kind(g_list_kind);
+    int W = ScreenWidth();
+    if (W <= 0 || W > 2000) W = 1264;
+    const int row_h = 92;
+
+    switch (action) {
+    case LIST_PAINT: {
+        if (idx < 0 || idx >= static_cast<int>(list.size())) return;
+        const CatEntry &ce = list[idx];
+        bool sel = (ce.key == g_active_cat_key) || (state != 0);
+        FillArea(x, y, W - x, row_h, sel ? 0xECECEC : WHITE);
+        DrawLine(x + 40, y + row_h - 1, W - 40, y + row_h - 1, 0xEAEAEA);
+
+        char cntb[32];
+        std::snprintf(cntb, sizeof(cntb), "%d book%s", ce.count, ce.count == 1 ? "" : "s");
+        SetFont(f_tiny, MGRAY);
+        int cw = StringWidth(cntb);
+        int right_x = W - 44;
+        draw_chevron_right(right_x - 10, y + row_h / 2, 8, MGRAY);
+        DrawTextRect(right_x - 36 - cw, y, cw, row_h, cntb, ALIGN_RIGHT | VALIGN_MIDDLE);
+
+        SetFont((ce.key == g_active_cat_key) ? f_med : f_small, BLACK);
+        DrawTextRect(x + 40, y, right_x - 56 - cw - (x + 40), row_h,
+                     ce.label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        break;
+    }
+    case LIST_OPEN: {
+        if (idx < 0 || idx >= static_cast<int>(list.size())) return;
+        const CatEntry &ce = list[idx];
+        g_active_cat_key = ce.key;
+        g_active_cat_label = ce.label;
+        for (size_t ci = 0; ci < categories.size(); ++ci) {
+            if (categories[ci] == g_active_cat_key) { cat_index = static_cast<int>(ci); break; }
+        }
+        gallery_page = 0;
+        shelf_offset = 0;
+        update_category_books();
+        SetEventHandler(main_handler);
+        draw_ui();
+        break;
+    }
+    case LIST_MENU:
+    case LIST_DELETE: {
+        if (g_list_kind == 5 && idx >= 0 && idx < static_cast<int>(list.size())) {
+            std::string col_name = list[idx].label;
+            std::string msg = "Delete collection \"" + col_name + "\"?";
+            int ans = DialogSynchro(ICON_QUESTION, "DELETE COLLECTION", msg.c_str(),
+                                    "Delete", "Cancel", nullptr);
+            if (ans == 1) {
+                delete_collection(col_name);
+                SetEventHandler(main_handler);
+                if (!g_collections.empty()) {
+                    open_native_category_list(5);
+                } else {
+                    draw_ui();
+                }
+            }
+        }
+        break;
+    }
+    case LIST_EXIT:
+        draw_ui();
+        break;
+    default:
+        break;
+    }
+}
+
+static void open_native_category_list(int kind) {
+    const auto &list = get_cat_list_by_kind(kind);
+    if (list.empty()) {
+        Message(ICON_INFORMATION, "Filter & Browse", "No items available.", 2000);
+        return;
+    }
+    g_list_kind = kind;
+    const char *title = (kind == 1) ? "GENRES"
+                      : (kind == 2) ? "SERIES"
+                      : (kind == 3) ? "AUTHORS"
+                      : "COLLECTIONS";
+    int cpos = 0;
+    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
+        if (list[i].key == g_active_cat_key) { cpos = i; break; }
+    }
+    int W = ScreenWidth();
+    if (W <= 0 || W > 2000) W = 1264;
+    OpenList(title, nullptr, W, 92, static_cast<int>(list.size()), cpos, category_list_handler);
+}
+
+static void apply_quick_category(const std::string &key, const std::string &label) {
+    g_active_cat_key = key;
+    g_active_cat_label = label;
+    for (size_t ci = 0; ci < categories.size(); ++ci) {
+        if (categories[ci] == g_active_cat_key) { cat_index = static_cast<int>(ci); break; }
+    }
+    gallery_page = 0;
+    shelf_offset = 0;
+    update_category_books();
+    draw_ui();
+}
+
+static void filter_menu_handler(int index) {
+    if (index >= 100 && index < 100 + static_cast<int>(g_cat_status.size())) {
+        const CatEntry &ce = g_cat_status[index - 100];
+        apply_quick_category(ce.key, ce.label);
+    } else if (index == 200) {
+        if (!g_cat_favs.empty()) {
+            apply_quick_category(g_cat_favs[0].key, g_cat_favs[0].label);
+        } else {
+            apply_quick_category("FAVORITE", "FAVORITE");
+        }
+    } else if (index == 201) {
+        open_native_category_list(5);
+    } else if (index == 202) {
+        open_native_category_list(1);
+    } else if (index == 203) {
+        open_native_category_list(2);
+    } else if (index == 204) {
+        open_native_category_list(3);
+    }
+}
+
+static void open_native_filter_menu(int x, int y) {
+    static char s_hdr[] = "FILTER & BROWSE";
+    static char s_lbls[16][80];
+    static imenuex items[20];
+    int n = 0;
+    items[n++] = {ITEM_HEADER, 0, s_hdr, nullptr, nullptr, nullptr, f_label};
+
+    int st_count = std::min(static_cast<int>(g_cat_status.size()), 8);
+    for (int i = 0; i < st_count; ++i) {
+        const CatEntry &ce = g_cat_status[i];
+        bool active = (ce.key == g_active_cat_key);
+        std::snprintf(s_lbls[i], sizeof(s_lbls[i]), "%s%s  (%d)",
+                      active ? "\xe2\x9c\x93 " : "", ce.label.c_str(), ce.count);
+        items[n++] = {ITEM_ACTIVE, static_cast<short>(100 + i), s_lbls[i], nullptr, nullptr, nullptr, f_small};
+    }
+
+    items[n++] = {ITEM_SEPARATOR, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
+
+    int fav_cnt = g_cat_favs.empty() ? 0 : g_cat_favs[0].count;
+    bool fav_act = (g_active_cat_key == "FAVORITE");
+    std::snprintf(s_lbls[8], sizeof(s_lbls[8]), "%sFavorites  (%d)", fav_act ? "\xe2\x9c\x93 " : "", fav_cnt);
+    items[n++] = {ITEM_ACTIVE, 200, s_lbls[8], nullptr, nullptr, nullptr, f_small};
+
+    std::snprintf(s_lbls[9], sizeof(s_lbls[9]), "Collections  (%zu)  >", g_collections.size());
+    items[n++] = {ITEM_ACTIVE, 201, s_lbls[9], nullptr, nullptr, nullptr, f_small};
+
+    items[n++] = {ITEM_SEPARATOR, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
+
+    std::snprintf(s_lbls[10], sizeof(s_lbls[10]), "Genre  (%zu)  >", g_cat_genre.size());
+    items[n++] = {ITEM_ACTIVE, 202, s_lbls[10], nullptr, nullptr, nullptr, f_small};
+
+    std::snprintf(s_lbls[11], sizeof(s_lbls[11]), "Series  (%zu)  >", g_cat_series.size());
+    items[n++] = {ITEM_ACTIVE, 203, s_lbls[11], nullptr, nullptr, nullptr, f_small};
+
+    std::snprintf(s_lbls[12], sizeof(s_lbls[12]), "Author  (%zu)  >", g_cat_authors.size());
+    items[n++] = {ITEM_ACTIVE, 204, s_lbls[12], nullptr, nullptr, nullptr, f_small};
+
+    items[n] = {0, 0, nullptr, nullptr, nullptr, nullptr, nullptr};
+    OpenMenuEx(items, 0, x, y, filter_menu_handler);
+}
+
+static void redraw_detail_desc_partial() {
+    int W = ScreenWidth();
+    int H = ScreenHeight();
+    if (W <= 0 || W > 2000) W = 1264;
+    if (H <= 0 || H > 2000) H = 1680;
+    int PH = PanelHeight();
+    if (PH < 60 || PH > 140) PH = 96;
+    int dock_y = (H - PH) - 16;
+    int syn_y = r_quote_box.y + r_quote_box.h + 12;
+    draw_detail_desc_section(W, dock_y, selected_book_idx, syn_y);
+    PartialUpdate(52, syn_y, W - 88, std::max(0, dock_y - syn_y - 46));
+}
+
+static void redraw_detail_quote_partial() {
+    int W = ScreenWidth();
+    if (W <= 0 || W > 2000) W = 1264;
+    draw_detail_quote_section(W, r_quote_box.y, r_quote_box.h);
+    PartialUpdate(r_quote_box.x, r_quote_box.y, r_quote_box.w, r_quote_box.h);
+}
+
+static void redraw_coll_popup_partial() {
+    int W = ScreenWidth();
+    int H = ScreenHeight();
+    if (W <= 0 || W > 2000) W = 1264;
+    if (H <= 0 || H > 2000) H = 1680;
+    int PH = PanelHeight();
+    if (PH < 60 || PH > 140) PH = 96;
+    int dock_y = (H - PH) - 16;
+    draw_collection_popup(W, dock_y);
+    PartialUpdate(r_coll_box.x, r_coll_box.y, r_coll_box.w, r_coll_box.h);
+}
+
+static void redraw_sync_modal_partial() {
+    int W = ScreenWidth();
+    int H = ScreenHeight();
+    if (W <= 0 || W > 2000) W = 1264;
+    if (H <= 0 || H > 2000) H = 1680;
+    int PH = PanelHeight();
+    if (PH < 60 || PH > 140) PH = 96;
+    int dock_y = (H - PH) - 16;
+    draw_sync_options_modal(W, dock_y);
+    PartialUpdate(r_sync_box.x, r_sync_box.y, r_sync_box.w, r_sync_box.h);
+}
+
 static void refresh_if_db_changed() {
     if (!g_data_loaded || check_db_changed()) {
+        ShowHourglass();
         load_data();
         load_betterstats_year(g_stats_year);
         load_betterstats_month(g_cal_year, g_cal_month);
         update_category_books();
+        HideHourglass();
     }
 }
 
 static void resume_refresh_once() {
     if (!g_app_visible) return;
-    if (g_sync_state == 0 && !show_cat_picker && check_db_changed()) {
+    if (g_sync_state == 0 && check_db_changed()) {
+        ShowHourglass();
         load_data();
         load_betterstats_year(g_stats_year);
         load_betterstats_month(g_cal_year, g_cal_month);
         update_category_books();
+        HideHourglass();
         use_soft_update = true;
         draw_ui();
     }
@@ -944,7 +1079,7 @@ static int main_handler(int type, int par1, int par2) {
         dbg_log("EVT_INIT start");
         SetPanelType(1);
         SetPanelSeparatorEnabled(0);
-        load_app_fonts(true);
+        load_app_fonts();
 
         std::srand(static_cast<unsigned int>(std::time(nullptr)) ^ static_cast<unsigned int>(getpid()));
         g_quote_idx = std::rand() % kNumQuotes;
@@ -972,7 +1107,6 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_FOREGROUND:
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
-        load_app_fonts(false);
         refresh_if_db_changed();
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
@@ -990,9 +1124,6 @@ static int main_handler(int type, int par1, int par2) {
         if (par1 == KEY_BACK || par1 == KEY_HOME) {
             if (g_sync_state == 1) {
                 g_sync_state = 0;
-                draw_ui();
-            } else if (show_cat_picker) {
-                show_cat_picker = false;
                 draw_ui();
             } else if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
                 g_cal_popup_day = 0;
@@ -1068,7 +1199,7 @@ static int main_handler(int type, int par1, int par2) {
             break;
         }
         // Horizontal swipe navigation between Home (0), Overview (1), Streak (2), Calendar (3), Year (4)
-        if (!show_gallery_view && !show_detail_view && !show_cat_picker && g_sync_state == 0 &&
+        if (!show_gallery_view && !show_detail_view && g_sync_state == 0 &&
             g_cal_popup_day == 0 && g_year_popup_month == 0) {
             int end_x = par1;
             int end_y = par2;
@@ -1111,8 +1242,7 @@ static int main_handler(int type, int par1, int par2) {
                     int next = std::max(0, std::min(g_desc_max_scroll, g_desc_scroll_line + step));
                     if (next != g_desc_scroll_line) {
                         g_desc_scroll_line = next;
-                        use_soft_update = true;
-                        draw_ui();
+                        redraw_detail_desc_partial();
                     }
                     ptr_down_ms = 0;
                     break;
@@ -1123,8 +1253,7 @@ static int main_handler(int type, int par1, int par2) {
                     int next = std::max(0, std::min(g_desc_max_scroll, g_desc_scroll_line + step));
                     if (next != g_desc_scroll_line) {
                         g_desc_scroll_line = next;
-                        use_soft_update = true;
-                        draw_ui();
+                        redraw_detail_desc_partial();
                     }
                     ptr_down_ms = 0;
                     break;
@@ -1155,7 +1284,7 @@ static int main_handler(int type, int par1, int par2) {
                     for (int i = 0; i < 8 && i < static_cast<int>(g_collections.size()); ++i) {
                         if (r_coll_rows[i].contains(par1, par2)) {
                             toggle_book_collection(selected_book_idx, g_collections[i].label);
-                            draw_ui();
+                            redraw_coll_popup_partial();
                             break;
                         }
                     }
@@ -1208,8 +1337,7 @@ static int main_handler(int type, int par1, int par2) {
             }
             if (r_quote_box.contains(par1, par2)) {
                 g_quote_idx = (g_quote_idx + 1) % kNumQuotes;
-                use_soft_update = true;
-                draw_ui();
+                redraw_detail_quote_partial();
                 ptr_down_ms = 0;
                 break;
             }
@@ -1364,16 +1492,16 @@ static int main_handler(int type, int par1, int par2) {
         if (g_sync_state == 1) {
             if (r_sync_opts[0].contains(par1, par2)) {
                 g_sync_opt_redis = !g_sync_opt_redis;
-                draw_ui();
+                redraw_sync_modal_partial();
             } else if (r_sync_opts[1].contains(par1, par2)) {
                 g_sync_opt_cleanup = !g_sync_opt_cleanup;
-                draw_ui();
+                redraw_sync_modal_partial();
             } else if (r_sync_opts[2].contains(par1, par2)) {
                 g_sync_opt_progress = !g_sync_opt_progress;
-                draw_ui();
+                redraw_sync_modal_partial();
             } else if (r_sync_opts[3].contains(par1, par2)) {
                 g_sync_opt_covers = !g_sync_opt_covers;
-                draw_ui();
+                redraw_sync_modal_partial();
             } else if (r_sync_cancel.contains(par1, par2)) {
                 g_sync_state = 0;
                 draw_ui();
@@ -1424,68 +1552,6 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
-        // Category Picker Popup taps
-        if (show_cat_picker) {
-            if (r_picker_close.contains(par1, par2)) {
-                show_cat_picker = false;
-                draw_ui();
-            } else if (r_picker_prev.contains(par1, par2) && g_picker_page > 0) {
-                --g_picker_page;
-                draw_ui();
-            } else if (r_picker_next.contains(par1, par2)) {
-                const auto &list = (g_picker_tab == 1) ? g_cat_genre
-                                 : ((g_picker_tab == 2) ? g_cat_series
-                                 : ((g_picker_tab == 3) ? g_cat_authors
-                                 : ((g_picker_tab == 4) ? g_cat_favs
-                                 : ((g_picker_tab == 5) ? g_collections : g_cat_status))));
-                int tp = std::max(1, static_cast<int>((list.size() + 9) / 10));
-                if (g_picker_page + 1 < tp) {
-                    ++g_picker_page;
-                    draw_ui();
-                }
-            } else {
-                bool tab_hit = false;
-                for (int i = 0; i < 6; ++i) {
-                    if (r_picker_tabs[i].contains(par1, par2)) {
-                        g_picker_tab = i;
-                        g_picker_page = 0;
-                        draw_ui();
-                        tab_hit = true;
-                        break;
-                    }
-                }
-                if (!tab_hit) {
-                    const auto &list = (g_picker_tab == 1) ? g_cat_genre
-                                     : ((g_picker_tab == 2) ? g_cat_series
-                                     : ((g_picker_tab == 3) ? g_cat_authors
-                                     : ((g_picker_tab == 4) ? g_cat_favs
-                                     : ((g_picker_tab == 5) ? g_collections : g_cat_status))));
-                    int st_idx = g_picker_page * 10;
-                    for (int i = 0; i < 10; ++i) {
-                        if (g_picker_tab == 5 && r_picker_del[i].contains(par1, par2) && st_idx + i < static_cast<int>(list.size())) {
-                            delete_collection(list[st_idx + i].label);
-                            draw_ui();
-                            break;
-                        }
-                        if (r_picker_rows[i].contains(par1, par2) && st_idx + i < static_cast<int>(list.size())) {
-                            g_active_cat_key = list[st_idx + i].key;
-                            g_active_cat_label = list[st_idx + i].label;
-                            for (size_t ci = 0; ci < categories.size(); ++ci) {
-                                if (categories[ci] == g_active_cat_key) { cat_index = static_cast<int>(ci); break; }
-                            }
-                            gallery_page = 0;
-                            shelf_offset = 0;
-                            show_cat_picker = false;
-                            update_category_books();
-                            draw_ui();
-                            break;
-                        }
-                    }
-                }
-            }
-            ptr_down_ms = 0;
-            break;
-        }
         // Collection popup on Home
         if (show_coll_popup) {
             if (r_coll_close.contains(par1, par2) || !r_coll_box.contains(par1, par2)) {
@@ -1512,7 +1578,7 @@ static int main_handler(int type, int par1, int par2) {
                 for (int i = 0; i < 8 && i < static_cast<int>(g_collections.size()); ++i) {
                     if (r_coll_rows[i].contains(par1, par2)) {
                         toggle_book_collection(selected_book_idx, g_collections[i].label);
-                        draw_ui();
+                        redraw_coll_popup_partial();
                         break;
                     }
                 }
@@ -1549,9 +1615,7 @@ static int main_handler(int type, int par1, int par2) {
             g_sync_state = 1;
             draw_ui();
         } else if (r_cat_label_btn.contains(par1, par2)) {
-            show_cat_picker = true;
-            g_picker_page = 0;
-            draw_ui();
+            open_native_filter_menu(r_cat_label_btn.x, r_cat_label_btn.y + r_cat_label_btn.h + 4);
         } else if (r_cat_prev.contains(par1, par2)) {
             if (!categories.empty()) {
                 cat_index = (cat_index - 1 + static_cast<int>(categories.size())) % static_cast<int>(categories.size());
