@@ -1705,6 +1705,9 @@ int bs_ensure_explorer_triggers(const char *explorer_path)
         "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_unread "
         "AFTER UPDATE OF completed ON books_settings "
         "WHEN IFNULL(OLD.completed, 0) = 1 AND IFNULL(NEW.completed, 0) = 0 "
+        " AND IFNULL(NEW.position, '') = IFNULL(OLD.position, '') "
+        " AND IFNULL(NEW.opentime, 0) = IFNULL(OLD.opentime, 0) "
+        " AND IFNULL(NEW.cpage, 0) = IFNULL(OLD.cpage, 0) "
         "BEGIN "
         "  UPDATE books_settings "
         "  SET cpage = 0 "
@@ -2628,8 +2631,28 @@ int bs_register_local_book_file(const char *explorer_path,
                 if (blob_ok) sqlite3_bind_blob(ist, 6, hash_blob, 16, SQLITE_TRANSIENT);
                 else sqlite3_bind_text(ist, 6, fast_hash ? fast_hash : "", -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ist, 7, ext, -1, SQLITE_TRANSIENT);
-                sqlite3_step(ist);
+                if (sqlite3_step(ist) == SQLITE_DONE) {
+                    updated_local = 1;
+                }
                 sqlite3_finalize(ist);
+            }
+            if (updated_local) {
+                /* Match native PocketBook local book layout: single storageid=1 row + real books_impl.size */
+                if (sqlite3_prepare_v2(db,
+                        "DELETE FROM files WHERE book_id = ?1 AND storageid = 2",
+                        -1, &ist, NULL) == SQLITE_OK) {
+                    sqlite3_bind_int64(ist, 1, book_id);
+                    sqlite3_step(ist);
+                    sqlite3_finalize(ist);
+                }
+                if (fsize > 0 && sqlite3_prepare_v2(db,
+                        "UPDATE books_impl SET size = ?1 WHERE id = ?2",
+                        -1, &ist, NULL) == SQLITE_OK) {
+                    sqlite3_bind_int64(ist, 1, fsize);
+                    sqlite3_bind_int64(ist, 2, book_id);
+                    sqlite3_step(ist);
+                    sqlite3_finalize(ist);
+                }
             }
             if (blob_ok) {
                 if (sqlite3_prepare_v2(db,
