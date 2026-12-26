@@ -1295,12 +1295,27 @@ static int download_url_to_file(const char *url, const char *out_path);
 static int download_missing_covers_batch(const fixer_book_list *books,
                                          bs_db_fix_progress_cb cb)
 {
-    const int MAX_COVERS_PER_SYNC = 15;
     mkdir("/mnt/ext1/system/cover_chache", 0755);
     mkdir("/mnt/ext1/system/cover_chache/hashed", 0755);
 
+    int total_missing = 0;
+    for (size_t i = 0; i < books->count; ++i) {
+        const fixer_book *b = &books->items[i];
+        if (!b->pb_fast_hash || !*b->pb_fast_hash) continue;
+        if (!b->cover_image || strncmp(b->cover_image, "http", 4) != 0) continue;
+        char out_path[512];
+        snprintf(out_path, sizeof(out_path),
+                 "/mnt/ext1/system/cover_chache/hashed/1%s.png",
+                 b->pb_fast_hash);
+        struct stat st;
+        if (stat(out_path, &st) == 0 && st.st_size > 1024) continue;
+        total_missing++;
+    }
+    if (total_missing == 0) return 0;
+
     int downloaded = 0;
-    for (size_t i = 0; i < books->count && downloaded < MAX_COVERS_PER_SYNC; ++i) {
+    int done_count = 0;
+    for (size_t i = 0; i < books->count; ++i) {
         const fixer_book *b = &books->items[i];
         if (!b->pb_fast_hash || !*b->pb_fast_hash) continue;
         if (!b->cover_image || strncmp(b->cover_image, "http", 4) != 0) continue;
@@ -1312,10 +1327,11 @@ static int download_missing_covers_batch(const fixer_book_list *books,
         struct stat st;
         if (stat(out_path, &st) == 0 && st.st_size > 1024) continue;
 
+        done_count++;
         char step[96];
         snprintf(step, sizeof(step), "Downloading cover %d/%d...",
-                 downloaded + 1, MAX_COVERS_PER_SYNC);
-        report_prog(cb, 94 + (downloaded * 5) / MAX_COVERS_PER_SYNC, step);
+                 done_count, total_missing);
+        report_prog(cb, 94 + (done_count * 5) / total_missing, step);
         if (download_url_to_file(b->cover_image, out_path)) {
             downloaded++;
         }
