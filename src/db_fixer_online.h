@@ -48,6 +48,16 @@ int bs_download_book_from_gdrive(const char *config_path,
                                  bs_db_fix_progress_cb cb,
                                  char *msg_out, int msg_sz);
 
+int bs_apply_book_file_update(const char *explorer_path,
+                              long long book_id,
+                              const char *old_hash,
+                              const char *new_hash);
+
+int bs_register_local_book_file(const char *explorer_path,
+                                long long book_id,
+                                const char *fast_hash,
+                                const char *full_path);
+
 #ifdef __cplusplus
 }
 #endif

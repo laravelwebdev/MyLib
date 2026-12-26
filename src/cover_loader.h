@@ -98,9 +98,11 @@ static inline ibitmap *load_image_file(const char *path, int tw, int th) {
         res = scale_cover_fill_8bit(raw, tw, th);
     } else if ((lp.size() >= 4 && lp.substr(lp.size() - 4) == ".JPG") ||
                (lp.size() >= 5 && lp.substr(lp.size() - 5) == ".JPEG")) {
-        res = LoadJPEG(path, 1);
+        ibitmap *raw = LoadJPEG(path, 1);
+        res = scale_cover_fill_8bit(raw, tw, th);
     } else {
-        res = LoadBitmap(path);
+        ibitmap *raw = LoadBitmap(path);
+        res = scale_cover_fill_8bit(raw, tw, th);
     }
     return res;
 }

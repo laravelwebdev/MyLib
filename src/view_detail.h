@@ -112,10 +112,13 @@ static void draw_collection_popup(int W, int dock_y) {
             r_coll_rows[i] = {px + 38, ry + i * row_h, pw - 76, row_h};
             if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y + 1, r_coll_rows[i].w, row_h - 2, 0xF5F5F5);
             DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, 0xEAEAEA);
-            std::string row_txt = (in_coll ? "[v]  " : "[ ]  ") + g_collections[i].label;
+            int cb_sz = 30;
+            int cb_x = r_coll_rows[i].x + 14;
+            int cb_y = r_coll_rows[i].y + (row_h - cb_sz) / 2;
+            draw_checkbox(cb_x, cb_y, cb_sz, in_coll);
             SetFont(f_small, BLACK);
-            DrawTextRect(r_coll_rows[i].x + 16, r_coll_rows[i].y, r_coll_rows[i].w - 100, row_h,
-                         row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            DrawTextRect(cb_x + cb_sz + 16, r_coll_rows[i].y, r_coll_rows[i].w - cb_sz - 120, row_h,
+                         g_collections[i].label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             char cb[24];
             std::snprintf(cb, sizeof(cb), "%d", g_collections[i].count);
             SetFont(f_tiny, MGRAY);

@@ -41,6 +41,7 @@ typedef struct {
     sqlite3 *stats;
     const char *explorer_path;
     int64_t cur_book, cur_open, cur_pos_ts;
+    char cur_fast_hash[64];
     int64_t cur_row_base;
     int64_t cur_row_present;
     int64_t cur_last_present;
@@ -182,8 +183,9 @@ static const char *STATE_SQL =
     "  IFNULL(s.cpage,0), IFNULL(s.npage,0), IFNULL(s.completed,0),"
     "  IFNULL(s.completed_ts,0),"
     "  IFNULL(b.title,''), IFNULL(b.author,''),"
-    "  IFNULL((SELECT f.storageid || lower(hex(f.fast_hash)) FROM files f"
-    "          WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), ''),"
+    "  IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32"
+    "          THEN f.storageid || lower(f.fast_hash) ELSE f.storageid || lower(hex(f.fast_hash)) END"
+    "          FROM files f WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), ''),"
     "  IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32"
     "          THEN lower(f.fast_hash) ELSE lower(hex(f.fast_hash)) END"
     "          FROM files f WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), '')"
@@ -241,7 +243,7 @@ static void upsert_book(tracker *t, const pb_state *s)
     const char *sql =
         "INSERT INTO books(title, author, cover, cpage, npage,"
         "                  completed, completed_ts, last_seen, fast_hash)"
-        " VALUES(?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, lower(?10))"
+        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, lower(?9))"
         " ON CONFLICT(fast_hash) DO UPDATE SET"
         "  title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE books.title END,"
         "  author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE books.author END,"
@@ -254,30 +256,29 @@ static void upsert_book(tracker *t, const pb_state *s)
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return;
-    sqlite3_bind_int64(st, 1, s->bookid);
-    sqlite3_bind_text(st, 2, s->title, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 3, s->author, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 4, s->cover, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 5, s->cpage);
-    sqlite3_bind_int(st, 6, s->npage);
-    sqlite3_bind_int(st, 7, s->completed);
-    sqlite3_bind_int64(st, 8, s->completed_ts);
-    sqlite3_bind_int64(st, 9, s->position_ts > 0 ? s->position_ts : s->completed_ts);
-    sqlite3_bind_text(st, 10, s->fast_hash, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 1, s->title, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, s->author, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, s->cover, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 4, s->cpage);
+    sqlite3_bind_int(st, 5, s->npage);
+    sqlite3_bind_int(st, 6, s->completed);
+    sqlite3_bind_int64(st, 7, s->completed_ts);
+    sqlite3_bind_int64(st, 8, s->position_ts > 0 ? s->position_ts : s->completed_ts);
+    sqlite3_bind_text(st, 9, s->fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_step(st);
     sqlite3_finalize(st);
 }
 
-static int prev_pages_end(tracker *t, int64_t bookid, int64_t before)
+static int prev_pages_end(tracker *t, const char *fast_hash, int64_t before)
 {
     sqlite3_stmt *st = NULL;
     int val = -1;
     const char *sql =
-        "SELECT pages_end FROM sessions WHERE book_id=?1 AND start_time<?2"
+        "SELECT pages_end FROM sessions WHERE fast_hash=?1 AND start_time<?2"
         " AND pages_end IS NOT NULL ORDER BY start_time DESC LIMIT 1";
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return -1;
-    sqlite3_bind_int64(st, 1, bookid);
+    sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, before);
     if (sqlite3_step(st) == SQLITE_ROW)
         val = sqlite3_column_int(st, 0);
@@ -285,21 +286,22 @@ static int prev_pages_end(tracker *t, int64_t bookid, int64_t before)
     return val;
 }
 
-static void insert_session(tracker *t, int64_t bookid, int64_t start_time,
+static void insert_session(tracker *t, const char *fast_hash, int64_t start_time,
                            int64_t end_time, int cpage, int set_pages_start)
 {
+    if (!fast_hash || !fast_hash[0])
+        return;
     const char *sql =
-        "INSERT OR IGNORE INTO sessions(fast_hash, start_time, book_id, end_time,"
+        "INSERT OR IGNORE INTO sessions(fast_hash, start_time, end_time,"
         " active_seconds, pages_start, pages_end, recovered)"
-        " SELECT fast_hash, ?2, ?1, ?3, 0, ?4, ?5, 0"
-        " FROM books WHERE book_id = ?1 AND length(IFNULL(fast_hash,'')) = 32 LIMIT 1";
+        " VALUES(lower(?1), ?2, ?3, 0, ?4, ?5, 0)";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return;
-    sqlite3_bind_int64(st, 1, bookid);
+    sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, start_time);
     sqlite3_bind_int64(st, 3, end_time);
-    int ps = prev_pages_end(t, bookid, start_time);
+    int ps = prev_pages_end(t, fast_hash, start_time);
     if (ps < 0 && set_pages_start)
         ps = cpage;
     if (ps >= 0)
@@ -338,15 +340,17 @@ static int64_t next_day_floor(int64_t ts)
 
 static void write_row(tracker *t, int64_t start_time, int64_t end_time, int64_t active)
 {
+    if (!t->cur_fast_hash[0])
+        return;
     const char *sql =
         "UPDATE sessions SET end_time = ?3,"
         " active_seconds = ?4,"
         " pages_end = ?5"
-        " WHERE book_id = ?1 AND start_time = ?2";
+        " WHERE fast_hash = lower(?1) AND start_time = ?2";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return;
-    sqlite3_bind_int64(st, 1, t->cur_book);
+    sqlite3_bind_text(st, 1, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, start_time);
     sqlite3_bind_int64(st, 3, end_time);
     sqlite3_bind_int64(st, 4, active);
@@ -394,14 +398,14 @@ static void write_current(tracker *t, int64_t present, int64_t end_time)
         int64_t nxt = next_day_floor(split);
         int64_t chunk = total_span > 0 ? (elapsed * (nxt - split)) / total_span : 0;
         if (chunk > rem) chunk = rem;
-        insert_session(t, t->cur_book, split, nxt - 1, t->cur_pages_last, 0);
+        insert_session(t, t->cur_fast_hash, split, nxt - 1, t->cur_pages_last, 0);
         write_row(t, split, nxt - 1, chunk);
         t->cur_budget_used += chunk;
         rem -= chunk;
         split = nxt;
     }
 
-    insert_session(t, t->cur_book, split, end_time, t->cur_pages_last, 0);
+    insert_session(t, t->cur_fast_hash, split, end_time, t->cur_pages_last, 0);
     write_row(t, split, end_time, rem);
     t->cur_row_start = split;
     t->cur_row_base = 0;
@@ -432,11 +436,11 @@ static void refresh_current(tracker *t)
             sqlite3_stmt *update = NULL;
             if (sqlite3_prepare_v2(t->stats,
                                    "UPDATE books SET cpage=?1,last_seen=?2"
-                                   " WHERE book_id=?3",
+                                   " WHERE fast_hash=lower(?3)",
                                    -1, &update, NULL) == SQLITE_OK) {
                 sqlite3_bind_int(update, 1, cpage);
                 sqlite3_bind_int64(update, 2, position_ts);
-                sqlite3_bind_int64(update, 3, t->cur_book);
+                sqlite3_bind_text(update, 3, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
                 sqlite3_step(update);
             }
             sqlite3_finalize(update);
@@ -471,8 +475,12 @@ static int tracker_recover(tracker *t)
         "  IFNULL(s.cpage,0), IFNULL(s.npage,0), IFNULL(s.completed,0),"
         "  IFNULL(s.completed_ts,0),"
         "  IFNULL(b.title,''), IFNULL(b.author,''),"
-        "  IFNULL((SELECT f.storageid || lower(hex(f.fast_hash)) FROM files f"
-        "          WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), '')"
+        "  IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32"
+        "          THEN f.storageid || lower(f.fast_hash) ELSE f.storageid || lower(hex(f.fast_hash)) END"
+        "          FROM files f WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), ''),"
+        "  IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32"
+        "          THEN lower(f.fast_hash) ELSE lower(hex(f.fast_hash)) END"
+        "          FROM files f WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), '')"
         " FROM books_settings s JOIN books_impl b ON b.id = s.bookid"
         " WHERE (s.opentime > 0 AND s.position_ts > 0)"
         "    OR (s.completed = 1 AND s.completed_ts > 0)";
@@ -493,15 +501,17 @@ static int tracker_recover(tracker *t)
     return n;
 }
 
-static int64_t adopt_row(tracker *t, int64_t bookid, int64_t start_time)
+static int64_t adopt_row(tracker *t, const char *fast_hash, int64_t start_time)
 {
+    if (!fast_hash || !fast_hash[0])
+        return 0;
     sqlite3_stmt *st = NULL;
     int64_t active = 0;
     if (sqlite3_prepare_v2(t->stats,
                            "SELECT active_seconds FROM sessions"
-                           " WHERE book_id=?1 AND start_time=?2",
+                           " WHERE fast_hash=lower(?1) AND start_time=?2",
                            -1, &st, NULL) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, bookid);
+        sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
         sqlite3_bind_int64(st, 2, start_time);
         if (sqlite3_step(st) == SQLITE_ROW)
             active = sqlite3_column_int64(st, 0);
@@ -523,11 +533,13 @@ static int tracker_observe(tracker *t, const pb_state *s, int64_t present)
 
     if (fresh) {
         tracker_flush(t, present, s->opentime - 1);
-        insert_session(t, s->bookid, s->opentime, s->position_ts, s->cpage, 1);
+        insert_session(t, s->fast_hash, s->opentime, s->position_ts, s->cpage, 1);
         t->cur_book = s->bookid;
+        strncpy(t->cur_fast_hash, s->fast_hash, sizeof(t->cur_fast_hash) - 1);
+        t->cur_fast_hash[sizeof(t->cur_fast_hash) - 1] = '\0';
         t->cur_open = s->opentime;
         t->cur_row_start = s->opentime;
-        t->cur_row_base = adopt_row(t, s->bookid, s->opentime);
+        t->cur_row_base = adopt_row(t, s->fast_hash, s->opentime);
         t->cur_row_present = present;
         t->cur_last_present = present;
         t->cur_budget_used = 0;

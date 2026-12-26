@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <signal.h>
 #include <string>
 #include <sys/stat.h>
 #include "config.h"
@@ -205,8 +206,30 @@ static inline void ensure_tracker_autostart() {
         }
     }
 
-    if (std::system(MYLIB_APP_PATH " --daemon </dev/null >/dev/null 2>&1 &") != 0) {
-        // Ignore launch failure
+    bool daemon_alive = false;
+    if (FILE *pf = std::fopen(MYLIB_TRACKER_PIDFILE, "r")) {
+        long pid = 0;
+        if (std::fscanf(pf, "%ld", &pid) == 1 && pid > 0 && kill(static_cast<pid_t>(pid), 0) == 0) {
+            char cmd_path[64];
+            std::snprintf(cmd_path, sizeof(cmd_path), "/proc/%ld/cmdline", pid);
+            if (FILE *cf = std::fopen(cmd_path, "rb")) {
+                char cmdline[512] = "";
+                size_t n = std::fread(cmdline, 1, sizeof(cmdline), cf);
+                std::fclose(cf);
+                const char *arg1 = static_cast<const char *>(std::memchr(cmdline, '\0', n));
+                static const char expected[] = "--daemon";
+                size_t rem = arg1 ? n - static_cast<size_t>(arg1 + 1 - cmdline) : 0;
+                if (rem >= sizeof(expected) && std::memcmp(arg1 + 1, expected, sizeof(expected)) == 0) {
+                    daemon_alive = true;
+                }
+            }
+        }
+        std::fclose(pf);
+    }
+    if (!daemon_alive) {
+        if (std::system(MYLIB_APP_PATH " --daemon </dev/null >/dev/null 2>&1 &") != 0) {
+            // Ignore launch failure
+        }
     }
 }
 

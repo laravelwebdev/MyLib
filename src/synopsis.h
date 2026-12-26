@@ -93,6 +93,7 @@ static inline std::string query_db_description(long long book_id) {
     if (sqlite3_open_v2(MYLIB_EXPLORER_DB, &db, SQLITE_OPEN_READONLY, nullptr) != 0 || !db) {
         return "";
     }
+    sqlite3_busy_timeout(db, 2000);
     std::string result;
     char sql[160];
     std::snprintf(sql, sizeof(sql), "SELECT IFNULL(description,'') FROM books_impl WHERE id = %lld LIMIT 1", book_id);
