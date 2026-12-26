@@ -1958,9 +1958,7 @@ static int gdrive_xferinfo_cb(void *clientp, long long dltotal, long long dlnow,
         if (pct > 100) pct = 100;
         if (pct - ctx->last_pct >= 5 || pct == 100) {
             ctx->last_pct = pct;
-            char step[64];
-            snprintf(step, sizeof(step), "Downloading from GDrive... %d%%", pct);
-            ctx->cb(pct, step);
+            ctx->cb(pct, "Downloading from Google Drive...");
         }
     }
     return 0;
