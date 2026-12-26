@@ -33,7 +33,7 @@ static void load_data() {
             "IFNULL(MIN(CASE WHEN st.type = 2 THEN IFNULL(fo.name,'') || '/' || IFNULL(f.filename,'') ELSE NULL END),''), "
             "MAX(CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32 THEN lower(f.fast_hash) ELSE IFNULL(lower(hex(f.fast_hash)),'') END), "
             "IFNULL(b.resource_id,''), "
-            "MAX(IFNULL(s.cpage,0)), MAX(IFNULL(s.npage,0)), MAX(IFNULL(s.completed,0)), MAX(IFNULL(s.opentime,0)), "
+            "MAX(IFNULL(s.cpage,0)), MAX(IFNULL(s.npage,0)), MAX(IFNULL(s.completed,0)), MAX(MAX(IFNULL(s.position_ts,0), IFNULL(s.opentime,0))), "
             "SUM(CASE WHEN st.type = 2 THEN 1 ELSE 0 END), "
             "SUM(CASE WHEN st.type = 1 AND f.storageid IS NOT NULL THEN 1 ELSE 0 END), "
             "MAX(IFNULL(f.storageid, 1)), "
@@ -46,7 +46,7 @@ static void load_data() {
             "LEFT JOIN books_settings s ON s.bookid = b.id AND s.profileid = 1 "
             "WHERE IFNULL(b.hidden, 0) = 0 "
             "GROUP BY b.id "
-            "ORDER BY MAX(IFNULL(s.opentime,0)) DESC, b.id DESC";
+            "ORDER BY MAX(MAX(IFNULL(s.position_ts,0), IFNULL(s.opentime,0))) DESC, b.id DESC";
 
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == 0 && stmt) {
