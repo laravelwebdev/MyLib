@@ -125,8 +125,62 @@ static void draw_collection_popup(int W, int dock_y) {
     }
 }
 
+static void draw_open_choice_popup(int W, int dock_y) {
+    int pw = std::min(W - 180, 560);
+    int row_h = 88;
+    int ph = row_h * 2;
+    int px = (W - pw) / 2;
+    int py = (dock_y - ph) / 2;
+    r_open_box = {px, py, pw, ph};
+    r_open_cloud = {px, py, pw, row_h};
+    r_open_gdrive = {px, py + row_h, pw, row_h};
+
+    draw_modal_frame(px, py, pw, ph);
+    DrawLine(px + 32, py + row_h, px + pw - 32, py + row_h, LGRAY);
+    SetFont(f_med, BLACK);
+    DrawTextRect(r_open_cloud.x, r_open_cloud.y, r_open_cloud.w, r_open_cloud.h,
+                 "Download from Cloud", ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(r_open_gdrive.x, r_open_gdrive.y, r_open_gdrive.w, r_open_gdrive.h,
+                 "Download from GDrive", ALIGN_CENTER | VALIGN_MIDDLE);
+}
+
+static void draw_book_dl_popup(int W, int dock_y) {
+    int pw = std::min(W - 140, 680);
+    int ph = (g_dl_book_state == 1) ? 236 : 256;
+    int px = (W - pw) / 2;
+    int py = (dock_y - ph) / 2;
+
+    draw_modal_frame(px, py, pw, ph);
+    SetFont(f_med, BLACK);
+    DrawTextRect(px + 36, py + 20, pw - 72, 46, "DOWNLOAD BOOK", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawLine(px + 36, py + 76, px + pw - 36, py + 76, LGRAY);
+
+    if (g_dl_book_state == 1) {
+        SetFont(f_small, DGRAY);
+        DrawTextRect(px + 36, py + 98, pw - 160, 36, g_dl_book_msg.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        char ptxt[16];
+        std::snprintf(ptxt, sizeof(ptxt), "%d%%", g_dl_book_pct);
+        SetFont(f_small, BLACK);
+        DrawTextRect(px + pw - 116, py + 98, 80, 36, ptxt, ALIGN_RIGHT | VALIGN_MIDDLE);
+        draw_progress_bar(px + 36, py + 158, pw - 72, 12, g_dl_book_pct);
+        r_dl_book_ok = {0, 0, 0, 0};
+    } else {
+        SetFont(f_small, BLACK);
+        DrawTextRect(px + 36, py + 96, pw - 72, 44, "Download failed", ALIGN_LEFT | VALIGN_MIDDLE);
+        SetFont(f_tiny, DGRAY);
+        DrawTextRect(px + 36, py + 138, pw - 72, 36, g_dl_book_msg.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        int bw = 148, bh = 54, by = py + ph - 74;
+        r_dl_book_ok = {px + pw - 36 - bw, by, bw, bh};
+        FillArea(r_dl_book_ok.x, by, bw, bh, BLACK);
+        SetFont(f_small, WHITE);
+        DrawTextRect(r_dl_book_ok.x, by, bw, bh, "OK", ALIGN_CENTER | VALIGN_MIDDLE);
+    }
+}
+
 static void draw_cover_popups(int W, int dock_y) {
-    if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
+    if (g_dl_book_state > 0) draw_book_dl_popup(W, dock_y);
+    else if (show_open_choice) draw_open_choice_popup(W, dock_y);
+    else if (g_cover_dl_state > 0) draw_cover_dl_popup(W, dock_y);
     else if (show_coll_popup) draw_collection_popup(W, dock_y);
     else if (show_cover_menu) draw_cover_action_menu(W, dock_y, selected_book_idx);
 }

@@ -278,6 +278,11 @@ static Rect r_picker_prev, r_picker_next, r_picker_close;
 // Book detail cover hold menu & Add to Collection popup
 static bool show_cover_menu = false;
 static bool show_coll_popup = false;
+static bool show_open_choice = false;
+static int g_dl_book_state = 0; // 0=closed, 1=downloading, 2=error
+static int g_dl_book_pct = 0;
+static std::string g_dl_book_msg;
+static Rect r_open_box, r_open_cloud, r_open_gdrive, r_dl_book_ok;
 static int g_cover_dl_state = 0; // 0=closed, 1=downloading, 2=done
 static bool g_cover_dl_ok = false;
 static std::string g_cover_dl_msg;
@@ -300,7 +305,8 @@ static bool g_sync_ok = false;
 static bool g_sync_opt_redis = true;
 static bool g_sync_opt_cleanup = true;
 static bool g_sync_opt_progress = true;
-static Rect r_sync_opts[3];
+static bool g_sync_opt_covers = false;
+static Rect r_sync_opts[4];
 static Rect r_sync_primary, r_sync_cancel;
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
@@ -634,12 +640,36 @@ static void db_watch_timer() {
     }
 }
 
+static void on_gdrive_progress(int pct, const char *step) {
+    g_dl_book_pct = pct;
+    g_dl_book_msg = step ? step : "Downloading...";
+    use_soft_update = true;
+    draw_ui();
+}
+
+static void launch_cloud_download(const BookItem &b) {
+    if (!b.is_cloud) return;
+    void *lib = dlopen("/ebrmain/lib/libcommon_utilities.so", RTLD_LAZY);
+    if (lib) {
+        using InstanceFn = void *(*)();
+        using DownloadFn = int (*)(void *, long long);
+        auto inst_fn = reinterpret_cast<InstanceFn>(
+            dlsym(lib, "_ZN10pocketbook9utilities25DynamicLoadServiceWrapper8InstanceEv"));
+        auto dl_fn = reinterpret_cast<DownloadFn>(
+            dlsym(lib, "_ZN10pocketbook9utilities25DynamicLoadServiceWrapper26PBCloudDownloadAndOpenBookEx"));
+        if (inst_fn && dl_fn) {
+            void *inst = inst_fn();
+            if (inst) dl_fn(inst, b.id);
+        }
+        dlclose(lib);
+    }
+}
+
 static void open_book_idx(int idx) {
     if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
     const BookItem &b = all_books[idx];
 
     std::string clean_path = b.full_path;
-    // Collapse accidental double slashes
     size_t pos = 0;
     while ((pos = clean_path.find("//", pos)) != std::string::npos) {
         clean_path.erase(pos, 1);
@@ -647,40 +677,12 @@ static void open_book_idx(int idx) {
 
     struct stat st{};
     int local_ok = (!clean_path.empty() && stat(clean_path.c_str(), &st) == 0) ? 1 : 0;
-    char lbuf[512];
-    std::snprintf(lbuf, sizeof(lbuf), "open_book_idx idx=%d id=%lld local=%d cloud=%d ok=%d path=%s",
-                  idx, b.id, b.is_local, b.is_cloud, local_ok, clean_path.c_str());
-    dbg_log(lbuf);
-
     if (local_ok) {
-        // Normal app in /mnt/ext1/applications/ -> standard OpenBook opens configured reader cleanly
         OpenBook(clean_path.c_str(), "", 0);
-        dbg_log("  OpenBook(path, \"\", 0) returned");
         return;
     }
-    if (b.is_cloud) {
-        // Call stock PocketBook Cloud downloader (exact API used by stock bookshelf.app)
-        void *lib = dlopen("/ebrmain/lib/libcommon_utilities.so", RTLD_LAZY);
-        if (lib) {
-            using InstanceFn = void *(*)();
-            using DownloadFn = int (*)(void *, long long);
-            auto inst_fn = reinterpret_cast<InstanceFn>(
-                dlsym(lib, "_ZN10pocketbook9utilities25DynamicLoadServiceWrapper8InstanceEv"));
-            auto dl_fn = reinterpret_cast<DownloadFn>(
-                dlsym(lib, "_ZN10pocketbook9utilities25DynamicLoadServiceWrapper26PBCloudDownloadAndOpenBookEx"));
-            if (inst_fn && dl_fn) {
-                void *inst = inst_fn();
-                if (inst) {
-                    int rc = dl_fn(inst, b.id);
-                    char rbuf[128];
-                    std::snprintf(rbuf, sizeof(rbuf), "  PBCloudDownloadAndOpenBook(%lld) rc=%d", b.id, rc);
-                    dbg_log(rbuf);
-                    return;
-                }
-            }
-        }
-        dbg_log("  PBCloudDownloadAndOpenBook unavailable");
-    }
+    show_open_choice = true;
+    draw_ui();
 }
 
 static void on_sync_progress(int pct, const char *step) {
@@ -888,6 +890,67 @@ static int main_handler(int type, int par1, int par2) {
                     ptr_down_ms = 0;
                     break;
                 }
+            }
+            if (g_dl_book_state > 0) {
+                if (g_dl_book_state == 2 && r_dl_book_ok.contains(par1, par2)) {
+                    g_dl_book_state = 0;
+                    draw_ui();
+                }
+                ptr_down_ms = 0;
+                break;
+            }
+            if (show_open_choice) {
+                show_open_choice = false;
+                if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
+                    BookItem &bk = all_books[selected_book_idx];
+                    if (r_open_cloud.contains(par1, par2)) {
+                        draw_ui();
+                        launch_cloud_download(bk);
+                    } else if (r_open_gdrive.contains(par1, par2)) {
+                        g_dl_book_state = 1;
+                        g_dl_book_pct = 0;
+                        g_dl_book_msg = "Connecting to Google Drive...";
+                        draw_ui();
+                        std::string fname = bk.cloud_path;
+                        size_t sl = fname.rfind('/');
+                        if (sl != std::string::npos) fname = fname.substr(sl + 1);
+                        if (fname.empty()) {
+                            std::string safe = clean_title(bk.title);
+                            for (char &c : safe) {
+                                if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') c = '_';
+                            }
+                            std::string ext = bk.ext.empty() ? "epub" : trim_lower(bk.ext);
+                            fname = safe + "." + ext;
+                        }
+                        mkdir("/mnt/ext1/Books", 0755);
+                        std::string out_p = "/mnt/ext1/Books/" + fname;
+                        char msg[128] = "";
+                        int rc = bs_download_book_from_gdrive(
+                            MYLIB_CONFIG_PATH,
+                            bk.fast_hash.c_str(),
+                            bk.title.c_str(),
+                            out_p.c_str(),
+                            on_gdrive_progress,
+                            msg, sizeof(msg));
+                        if (rc == 0) {
+                            g_dl_book_state = 0;
+                            bk.full_path = out_p;
+                            bk.is_local = 1;
+                            draw_ui();
+                            OpenBook(out_p.c_str(), "", 0);
+                        } else {
+                            g_dl_book_state = 2;
+                            g_dl_book_msg = msg[0] ? msg : "Download failed";
+                            draw_ui();
+                        }
+                    } else {
+                        draw_ui();
+                    }
+                } else {
+                    draw_ui();
+                }
+                ptr_down_ms = 0;
+                break;
             }
             if (g_cover_dl_state > 0) {
                 if (g_cover_dl_state == 2 && r_cover_dl_ok.contains(par1, par2)) {
@@ -1171,6 +1234,9 @@ static int main_handler(int type, int par1, int par2) {
                 } else if (r_sync_opts[2].contains(par1, par2)) {
                     g_sync_opt_progress = !g_sync_opt_progress;
                     draw_ui();
+                } else if (r_sync_opts[3].contains(par1, par2)) {
+                    g_sync_opt_covers = !g_sync_opt_covers;
+                    draw_ui();
                 } else if (r_sync_cancel.contains(par1, par2)) {
                     g_sync_state = 0;
                     draw_ui();
@@ -1179,6 +1245,7 @@ static int main_handler(int type, int par1, int par2) {
                     if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
                     if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
                     if (g_sync_opt_progress) flags |= BS_SYNC_FLAG_PROGRESS;
+                    if (g_sync_opt_covers) flags |= BS_SYNC_FLAG_COVERS;
                     if (flags != 0) {
                         g_sync_state = 2;
                         g_sync_pct = 5;

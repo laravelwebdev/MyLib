@@ -10,6 +10,7 @@ typedef void (*bs_db_fix_progress_cb)(int pct, const char *step);
 #define BS_SYNC_FLAG_REDIS    (1 << 0)
 #define BS_SYNC_FLAG_CLEANUP  (1 << 1)
 #define BS_SYNC_FLAG_PROGRESS (1 << 2)
+#define BS_SYNC_FLAG_COVERS   (1 << 3)
 #define BS_SYNC_FLAG_ALL      (BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_CLEANUP | BS_SYNC_FLAG_PROGRESS)
 
 typedef struct {
@@ -22,6 +23,7 @@ typedef struct {
     int books_synced;
     int system_folders_cleaned;
     int progress_fixed;
+    int covers_downloaded;
     char message[192];
 } bs_db_fix_result;
 
@@ -37,6 +39,13 @@ int bs_download_cover_from_redis(const char *config_path,
                                  const char *fast_hash,
                                  const char *title,
                                  const char *out_path,
+                                 char *msg_out, int msg_sz);
+
+int bs_download_book_from_gdrive(const char *config_path,
+                                 const char *fast_hash,
+                                 const char *title,
+                                 const char *out_path,
+                                 bs_db_fix_progress_cb cb,
                                  char *msg_out, int msg_sz);
 
 #ifdef __cplusplus

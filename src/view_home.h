@@ -211,7 +211,7 @@ static void draw_ui() {
 
     if (g_sync_state > 0) {
         int pw = std::min(W - 96, 860);
-        int ph = (g_sync_state == 1) ? 430 : ((g_sync_state == 2) ? 268 : 304);
+        int ph = (g_sync_state == 1) ? 502 : ((g_sync_state == 2) ? 268 : 304);
         int px = (W - pw) / 2;
         int py = (dock_y - ph) / 2;
 
@@ -225,16 +225,17 @@ static void draw_ui() {
         DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
 
         if (g_sync_state == 1) {
-            const char *opt_labels[3] = {
+            const char *opt_labels[4] = {
                 "Sync Metadata (Redis)",
                 "Cleanup",
-                "Fix Progress Read"
+                "Fix Progress Read",
+                "Download Missing Covers"
             };
-            const char *opt_tags[3] = {"Online", "Local", "Local"};
-            bool opt_vals[3] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress};
+            const char *opt_tags[4] = {"Online", "Local", "Local", "Online"};
+            bool opt_vals[4] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress, g_sync_opt_covers};
             int row_h = 72;
             int ry0 = py + 96;
-            for (int i = 0; i < 3; ++i) {
+            for (int i = 0; i < 4; ++i) {
                 r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
                 if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
                 DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
@@ -255,7 +256,7 @@ static void draw_ui() {
             SetFont(f_small, BLACK);
             DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
 
-            bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress;
+            bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress || g_sync_opt_covers;
             FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
             SetFont(f_small, any_sel ? WHITE : DGRAY);
             DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);

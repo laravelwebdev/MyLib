@@ -50,6 +50,7 @@ typedef struct {
     char *pb_fast_hash;
     char *category;
     char *description;
+    char *cover_image;
 } fixer_book;
 
 typedef struct {
@@ -176,6 +177,7 @@ static void free_book(fixer_book *b)
     free(b->pb_fast_hash);
     free(b->category);
     free(b->description);
+    free(b->cover_image);
     memset(b, 0, sizeof(*b));
 }
 
@@ -357,7 +359,8 @@ static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
         "  COALESCE(json_extract(?1,'$.metadata.description'),"
         "           json_extract(?1,'$.description'),"
         "           json_extract(?1,'$.metadata.annotation'),"
-        "           json_extract(?1,'$.annotation'),'')"
+        "           json_extract(?1,'$.annotation'),''),"
+        "  IFNULL(json_extract(?1,'$.metadata.cover_image'),'')"
         " WHERE json_valid(?1) AND json_type(?1) = 'object'";
     if (sqlite3_prepare_v2(mem, item_sql, -1, &item_st, NULL) != SQLITE_OK) {
         sqlite3_finalize(st);
@@ -407,6 +410,7 @@ static int parse_redis_hgetall_json(sqlite3 *mem, const char *json,
                 b.pb_fast_hash = dup_trimmed((const char *)sqlite3_column_text(item_st, 6));
                 b.category = dup_trimmed((const char *)sqlite3_column_text(item_st, 7));
                 b.description = dup_trimmed((const char *)sqlite3_column_text(item_st, 8));
+                b.cover_image = dup_trimmed((const char *)sqlite3_column_text(item_st, 9));
                 if (push_book(out, &b) != 0) {
                     free(pending_key);
                     sqlite3_finalize(item_st);
@@ -731,6 +735,57 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
             }
         }
         if (match < 0) {
+            if (b->pb_fast_hash && *b->pb_fast_hash) {
+                long long now_ts = (long long)time(NULL);
+                sqlite3_stmt *ins_b = NULL;
+                const char *ins_b_sql =
+                    "INSERT INTO books_impl(title, author, firstauthor, series, numinseries,"
+                    " size, creationtime, updated, hidden, description)"
+                    " VALUES(?1, ?2, ?2, ?3, ?4, 0, ?5, ?5, 0, ?6)";
+                if (sqlite3_prepare_v2(db, ins_b_sql, -1, &ins_b, NULL) == SQLITE_OK) {
+                    sqlite3_bind_text(ins_b, 1, b->title ? b->title : "", -1, SQLITE_STATIC);
+                    sqlite3_bind_text(ins_b, 2, b->authors ? b->authors : "", -1, SQLITE_STATIC);
+                    sqlite3_bind_text(ins_b, 3, b->series ? b->series : "", -1, SQLITE_STATIC);
+                    if (b->has_num) sqlite3_bind_double(ins_b, 4, b->numinseries);
+                    else sqlite3_bind_null(ins_b, 4);
+                    sqlite3_bind_int64(ins_b, 5, now_ts);
+                    sqlite3_bind_text(ins_b, 6, b->description ? b->description : "", -1, SQLITE_STATIC);
+                    if (sqlite3_step(ins_b) == SQLITE_DONE) {
+                        long long new_id = sqlite3_last_insert_rowid(db);
+                        const char *fname = (b->pb_cloud_filename && *b->pb_cloud_filename)
+                            ? b->pb_cloud_filename : (b->filename ? b->filename : "");
+                        const char *dot = fname ? strrchr(fname, '.') : NULL;
+                        const char *ext = (dot && dot[1]) ? (dot + 1) : "epub";
+
+                        sqlite3_stmt *ins_f = NULL;
+                        if (sqlite3_prepare_v2(db,
+                                "INSERT INTO files(storageid, folder_id, book_id, filename, size, modification_time, fast_hash, ext)"
+                                " VALUES(2, 1, ?1, ?2, 0, ?3, ?4, ?5)",
+                                -1, &ins_f, NULL) == SQLITE_OK) {
+                            sqlite3_bind_int64(ins_f, 1, new_id);
+                            sqlite3_bind_text(ins_f, 2, fname, -1, SQLITE_STATIC);
+                            sqlite3_bind_int64(ins_f, 3, now_ts);
+                            sqlite3_bind_text(ins_f, 4, b->pb_fast_hash, -1, SQLITE_STATIC);
+                            sqlite3_bind_text(ins_f, 5, ext, -1, SQLITE_STATIC);
+                            sqlite3_step(ins_f);
+                            sqlite3_finalize(ins_f);
+                        }
+                        sqlite3_stmt *ins_h = NULL;
+                        if (sqlite3_prepare_v2(db,
+                                "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)",
+                                -1, &ins_h, NULL) == SQLITE_OK) {
+                            sqlite3_bind_text(ins_h, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+                            sqlite3_bind_int64(ins_h, 2, new_id);
+                            sqlite3_step(ins_h);
+                            sqlite3_finalize(ins_h);
+                        }
+                        ++stat->books_updated;
+                        sqlite3_finalize(ins_b);
+                        continue;
+                    }
+                    sqlite3_finalize(ins_b);
+                }
+            }
             ++stat->books_skipped;
             continue;
         }
@@ -1234,6 +1289,88 @@ static void sync_readstat_with_redis(const char *url, const char *token,
     sqlite3_close(sdb);
 }
 
+static int download_url_to_file(const char *url, const char *out_path);
+
+static int download_missing_covers_batch(const fixer_book_list *books,
+                                         bs_db_fix_progress_cb cb)
+{
+    const int MAX_COVERS_PER_SYNC = 15;
+    mkdir("/mnt/ext1/system/cover_chache", 0755);
+    mkdir("/mnt/ext1/system/cover_chache/hashed", 0755);
+
+    int downloaded = 0;
+    for (size_t i = 0; i < books->count && downloaded < MAX_COVERS_PER_SYNC; ++i) {
+        const fixer_book *b = &books->items[i];
+        if (!b->pb_fast_hash || !*b->pb_fast_hash) continue;
+        if (!b->cover_image || strncmp(b->cover_image, "http", 4) != 0) continue;
+
+        char out_path[512];
+        snprintf(out_path, sizeof(out_path),
+                 "/mnt/ext1/system/cover_chache/hashed/1%s.png",
+                 b->pb_fast_hash);
+        struct stat st;
+        if (stat(out_path, &st) == 0 && st.st_size > 1024) continue;
+
+        char step[96];
+        snprintf(step, sizeof(step), "Downloading cover %d/%d...",
+                 downloaded + 1, MAX_COVERS_PER_SYNC);
+        report_prog(cb, 94 + (downloaded * 5) / MAX_COVERS_PER_SYNC, step);
+        if (download_url_to_file(b->cover_image, out_path)) {
+            downloaded++;
+        }
+    }
+    return downloaded;
+}
+
+static int restore_progress_from_readstat(sqlite3 *db)
+{
+    sqlite3 *rs = NULL;
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &rs,
+                        SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !rs) {
+        if (rs) sqlite3_close(rs);
+        return 0;
+    }
+    sqlite3_stmt *sel = NULL;
+    const char *sel_sql =
+        "SELECT book_id, IFNULL(cpage,0), IFNULL(npage,0),"
+        " IFNULL(completed,0), IFNULL(completed_ts,0), IFNULL(last_seen,0)"
+        " FROM books WHERE IFNULL(cpage,0) > 0 OR IFNULL(completed,0) = 1";
+    int restored = 0;
+    if (sqlite3_prepare_v2(rs, sel_sql, -1, &sel, NULL) == SQLITE_OK && sel) {
+        sqlite3_stmt *up = NULL;
+        const char *up_sql =
+            "INSERT INTO books_settings(bookid, profileid, cpage, npage, completed, completed_ts, position_ts)"
+            " SELECT ?1, 1, ?2, ?3, ?4, ?5, ?6"
+            " WHERE EXISTS (SELECT 1 FROM books_impl WHERE id = ?1)"
+            " ON CONFLICT(bookid, profileid) DO UPDATE SET"
+            "  cpage = excluded.cpage,"
+            "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books_settings.npage END,"
+            "  completed = MAX(IFNULL(books_settings.completed,0), excluded.completed),"
+            "  completed_ts = MAX(IFNULL(books_settings.completed_ts,0), excluded.completed_ts),"
+            "  position_ts = excluded.position_ts"
+            " WHERE (IFNULL(books_settings.position_ts,0) = 0 AND IFNULL(books_settings.cpage,0) = 0 AND IFNULL(books_settings.completed,0) = 0)"
+            "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
+        if (sqlite3_prepare_v2(db, up_sql, -1, &up, NULL) == SQLITE_OK && up) {
+            while (sqlite3_step(sel) == SQLITE_ROW) {
+                sqlite3_reset(up);
+                sqlite3_bind_int64(up, 1, sqlite3_column_int64(sel, 0));
+                sqlite3_bind_int(up, 2, sqlite3_column_int(sel, 1));
+                sqlite3_bind_int(up, 3, sqlite3_column_int(sel, 2));
+                sqlite3_bind_int(up, 4, sqlite3_column_int(sel, 3));
+                sqlite3_bind_int64(up, 5, sqlite3_column_int64(sel, 4));
+                sqlite3_bind_int64(up, 6, sqlite3_column_int64(sel, 5));
+                if (sqlite3_step(up) == SQLITE_DONE && sqlite3_changes(db) > 0) {
+                    restored++;
+                }
+            }
+            sqlite3_finalize(up);
+        }
+        sqlite3_finalize(sel);
+    }
+    sqlite3_close(rs);
+    return restored;
+}
+
 int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
                              const char *storage_root, int flags,
                              bs_db_fix_progress_cb cb, bs_db_fix_result *out)
@@ -1251,13 +1388,14 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     int do_redis = (flags & BS_SYNC_FLAG_REDIS) != 0;
     int do_cleanup = (flags & BS_SYNC_FLAG_CLEANUP) != 0;
     int do_progress = (flags & BS_SYNC_FLAG_PROGRESS) != 0;
+    int do_covers = (flags & BS_SYNC_FLAG_COVERS) != 0;
 
     char url[512] = "";
     char token[512] = "";
     fixer_book_list books;
     memset(&books, 0, sizeof(books));
 
-    if (do_redis) {
+    if (do_redis || do_covers) {
         if (!config_path || !*config_path) {
             set_msg(out, "Config pbdbfixer.json path is missing");
             return -1;
@@ -1355,6 +1493,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     if (tx_ok && do_progress) {
         report_prog(cb, 92, "Fixing read progress...");
         int fixed = 0;
+        fixed += restore_progress_from_readstat(db);
         if (sqlite3_exec(db,
                          "UPDATE books_settings SET cpage = npage "
                          "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage;",
@@ -1389,6 +1528,10 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         return -1;
     }
     sqlite3_close(db);
+
+    if (do_covers) {
+        out->covers_downloaded = download_missing_covers_batch(&books, cb);
+    }
     free_book_list(&books);
 
     if (do_cleanup) {
@@ -1400,8 +1543,9 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     report_prog(cb, 100, "Sync complete!");
 
     snprintf(out->message, sizeof(out->message),
-             "Updated: %d, Ghosts: %d, Progress: %d",
-             out->books_updated, out->ghost_books_cleaned, out->progress_fixed);
+             "Upd:%d Ghost:%d Prog:%d Cov:%d",
+             out->books_updated, out->ghost_books_cleaned,
+             out->progress_fixed, out->covers_downloaded);
     return 0;
 }
 
@@ -1505,6 +1649,276 @@ static int download_url_to_file(const char *url, const char *out_path)
         return 0;
     }
     return 1;
+}
+
+typedef struct {
+    bs_db_fix_progress_cb cb;
+    int last_pct;
+} gdrive_prog_ctx;
+
+static int gdrive_xferinfo_cb(void *clientp, long long dltotal, long long dlnow,
+                              long long ultotal, long long ulnow)
+{
+    (void)ultotal;
+    (void)ulnow;
+    gdrive_prog_ctx *ctx = (gdrive_prog_ctx *)clientp;
+    if (ctx && ctx->cb && dltotal > 0) {
+        int pct = (int)((dlnow * 100LL) / dltotal);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        if (pct - ctx->last_pct >= 5 || pct == 100) {
+            ctx->last_pct = pct;
+            char step[64];
+            snprintf(step, sizeof(step), "Downloading from GDrive... %d%%", pct);
+            ctx->cb(pct, step);
+        }
+    }
+    return 0;
+}
+
+static size_t gdrive_file_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    FILE *fp = (FILE *)userdata;
+    return fwrite(ptr, size, nmemb, fp);
+}
+
+static int parse_json_str_field(sqlite3 *mem, const char *json, const char *expr,
+                                char *out, size_t out_sz)
+{
+    if (!json || !expr || !out || out_sz == 0) return 0;
+    out[0] = '\0';
+    sqlite3_stmt *st = NULL;
+    char sql[160];
+    snprintf(sql, sizeof(sql), "SELECT IFNULL(json_extract(?1, '%s'), '')", expr);
+    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, json, -1, SQLITE_STATIC);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *v = (const char *)sqlite3_column_text(st, 0);
+            if (v && *v) {
+                snprintf(out, out_sz, "%s", v);
+            }
+        }
+        sqlite3_finalize(st);
+    }
+    return out[0] != '\0';
+}
+
+int bs_download_book_from_gdrive(const char *config_path,
+                                 const char *fast_hash,
+                                 const char *title,
+                                 const char *out_path,
+                                 bs_db_fix_progress_cb cb,
+                                 char *msg_out, int msg_sz)
+{
+    if (!config_path || !out_path || !*out_path) {
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Invalid path");
+        return -1;
+    }
+
+    char *cfg_json = NULL;
+    size_t cfg_sz = 0;
+    if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Config not found");
+        return -1;
+    }
+
+    sqlite3 *mem = NULL;
+    if (sqlite3_open(":memory:", &mem) != SQLITE_OK) {
+        if (mem) sqlite3_close(mem);
+        free(cfg_json);
+        return -1;
+    }
+
+    char url[512] = "", token[512] = "";
+    char gd_id[256] = "", gd_secret[256] = "", gd_refresh[512] = "";
+    int cfg_ok = parse_config_json(mem, cfg_json, url, token);
+    parse_json_str_field(mem, cfg_json, "$.GOOGLE_DRIVE_CLIENT_ID", gd_id, sizeof(gd_id));
+    parse_json_str_field(mem, cfg_json, "$.GOOGLE_DRIVE_CLIENT_SECRET", gd_secret, sizeof(gd_secret));
+    parse_json_str_field(mem, cfg_json, "$.GOOGLE_DRIVE_REFRESH_TOKEN", gd_refresh, sizeof(gd_refresh));
+    free(cfg_json);
+
+    if (!cfg_ok || !gd_id[0] || !gd_secret[0] || !gd_refresh[0]) {
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Missing GDrive/Redis config");
+        return -1;
+    }
+
+    report_prog(cb, 2, "Looking up GDrive file ID...");
+    char *resp = fetch_upstash_hgetall(url, token);
+    if (!resp) {
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Cannot reach Redis");
+        return -1;
+    }
+
+    char drive_id[256] = "";
+    const char *sql =
+        "SELECT IFNULL(json_extract(value,'$.driveFileId'),'') "
+        "FROM json_each(json_extract(?1,'$.result')) "
+        "WHERE (key + 0) % 2 = 1 "
+        "AND ( "
+        "  (length(?2) > 0 AND lower(IFNULL(COALESCE(json_extract(value,'$.pocketbookFastHash'),json_extract(value,'$.metadata.pocketbookFastHash')),'')) = lower(?2)) "
+        "  OR (length(?3) > 0 AND lower(IFNULL(json_extract(value,'$.metadata.title'),'')) = lower(?3)) "
+        ") "
+        "AND length(IFNULL(json_extract(value,'$.driveFileId'),'')) > 4 "
+        "LIMIT 1;";
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(mem, sql, -1, &st, NULL) == SQLITE_OK) {
+        sqlite3_bind_text(st, 1, resp, -1, SQLITE_STATIC);
+        sqlite3_bind_text(st, 2, fast_hash ? fast_hash : "", -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 3, title ? title : "", -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const char *did = (const char *)sqlite3_column_text(st, 0);
+            if (did) snprintf(drive_id, sizeof(drive_id), "%s", did);
+        }
+        sqlite3_finalize(st);
+    }
+    free(resp);
+
+    if (!drive_id[0]) {
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "No driveFileId in Redis");
+        return -1;
+    }
+
+    enum {
+        OPT_WRITEDATA = 10001,
+        OPT_URL = 10002,
+        OPT_POSTFIELDS = 10015,
+        OPT_HTTPHEADER = 10023,
+        OPT_WRITEFUNCTION = 20011,
+        OPT_XFERINFOFUNCTION = 20219,
+        OPT_XFERINFODATA = 10057,
+        OPT_NOPROGRESS = 43,
+        OPT_POST = 47,
+        OPT_FOLLOWLOCATION = 52,
+        OPT_TIMEOUT = 13,
+        OPT_CONNECTTIMEOUT = 78,
+        OPT_SSL_VERIFYPEER = 64,
+        OPT_SSL_VERIFYHOST = 81
+    };
+
+    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib) {
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "libcurl unavailable");
+        return -1;
+    }
+
+    typedef void *(*init_fn)(void);
+    typedef int (*setopt_fn)(void *, int, ...);
+    typedef int (*perform_fn)(void *);
+    typedef void (*cleanup_fn)(void *);
+    typedef void *(*slist_append_fn)(void *, const char *);
+    typedef void (*slist_free_fn)(void *);
+
+    init_fn easy_init = (init_fn)dlsym(lib, "curl_easy_init");
+    setopt_fn easy_setopt = (setopt_fn)dlsym(lib, "curl_easy_setopt");
+    perform_fn easy_perform = (perform_fn)dlsym(lib, "curl_easy_perform");
+    cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
+    slist_append_fn slist_append = (slist_append_fn)dlsym(lib, "curl_slist_append");
+    slist_free_fn slist_free = (slist_free_fn)dlsym(lib, "curl_slist_free_all");
+    if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup || !slist_append || !slist_free) {
+        dlclose(lib);
+        sqlite3_close(mem);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "libcurl symbol missing");
+        return -1;
+    }
+
+    /* Step 1: Exchange refresh_token for access_token */
+    report_prog(cb, 5, "Authenticating with Google Drive...");
+    char post_body[1200];
+    snprintf(post_body, sizeof(post_body),
+             "grant_type=refresh_token&client_id=%s&client_secret=%s&refresh_token=%s",
+             gd_id, gd_secret, gd_refresh);
+    void *curl = easy_init();
+    if (!curl) {
+        dlclose(lib);
+        sqlite3_close(mem);
+        return -1;
+    }
+    curl_buf tok_buf;
+    memset(&tok_buf, 0, sizeof(tok_buf));
+    easy_setopt(curl, OPT_URL, "https://oauth2.googleapis.com/token");
+    easy_setopt(curl, OPT_POST, 1L);
+    easy_setopt(curl, OPT_POSTFIELDS, post_body);
+    easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
+    easy_setopt(curl, OPT_WRITEDATA, &tok_buf);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
+    easy_setopt(curl, OPT_TIMEOUT, 20L);
+    easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
+    easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    int trc = easy_perform(curl);
+    easy_cleanup(curl);
+
+    char access_token[512] = "";
+    if (trc == 0 && tok_buf.data && tok_buf.size > 0) {
+        parse_json_str_field(mem, tok_buf.data, "$.access_token", access_token, sizeof(access_token));
+    }
+    free(tok_buf.data);
+    sqlite3_close(mem);
+
+    if (!access_token[0]) {
+        dlclose(lib);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "GDrive auth failed");
+        return -1;
+    }
+
+    /* Step 2: Stream file from Google Drive API v3 to disk with live progress */
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
+    FILE *fp = fopen(tmp, "wb");
+    if (!fp) {
+        dlclose(lib);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Cannot write file");
+        return -1;
+    }
+
+    char dl_url[512];
+    snprintf(dl_url, sizeof(dl_url),
+             "https://www.googleapis.com/drive/v3/files/%s?alt=media", drive_id);
+    char auth_hdr[600];
+    snprintf(auth_hdr, sizeof(auth_hdr), "Authorization: Bearer %s", access_token);
+    void *headers = slist_append(NULL, auth_hdr);
+
+    curl = easy_init();
+    gdrive_prog_ctx pctx;
+    pctx.cb = cb;
+    pctx.last_pct = 0;
+
+    easy_setopt(curl, OPT_URL, dl_url);
+    easy_setopt(curl, OPT_HTTPHEADER, headers);
+    easy_setopt(curl, OPT_FOLLOWLOCATION, 1L);
+    easy_setopt(curl, OPT_WRITEFUNCTION, gdrive_file_write_cb);
+    easy_setopt(curl, OPT_WRITEDATA, fp);
+    easy_setopt(curl, OPT_NOPROGRESS, 0L);
+    easy_setopt(curl, OPT_XFERINFOFUNCTION, gdrive_xferinfo_cb);
+    easy_setopt(curl, OPT_XFERINFODATA, &pctx);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 15L);
+    easy_setopt(curl, OPT_TIMEOUT, 120L);
+    easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
+    easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+
+    int drc = easy_perform(curl);
+    fclose(fp);
+    slist_free(headers);
+    easy_cleanup(curl);
+    dlclose(lib);
+
+    struct stat st_out;
+    if (drc != 0 || stat(tmp, &st_out) != 0 || st_out.st_size < 128) {
+        unlink(tmp);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "GDrive download failed");
+        return -1;
+    }
+    if (rename(tmp, out_path) != 0) {
+        unlink(tmp);
+        if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Save failed");
+        return -1;
+    }
+    if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Downloaded");
+    return 0;
 }
 
 int bs_download_cover_from_redis(const char *config_path,
