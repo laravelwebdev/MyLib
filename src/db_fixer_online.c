@@ -602,6 +602,23 @@ static int table_has_column(sqlite3 *db, const char *table, const char *col)
     return found;
 }
 
+static int parse_hex_blob16(const char *hex, unsigned char out[16])
+{
+    if (!hex || strlen(hex) != 32) return 0;
+    for (int i = 0; i < 16; ++i) {
+        char a = hex[i * 2], b = hex[i * 2 + 1];
+        int hi = (a >= '0' && a <= '9') ? (a - '0')
+               : (a >= 'a' && a <= 'f') ? (a - 'a' + 10)
+               : (a >= 'A' && a <= 'F') ? (a - 'A' + 10) : -1;
+        int lo = (b >= '0' && b <= '9') ? (b - '0')
+               : (b >= 'a' && b <= 'f') ? (b - 'a' + 10)
+               : (b >= 'A' && b <= 'F') ? (b - 'A' + 10) : -1;
+        if (hi < 0 || lo < 0) return 0;
+        out[i] = (unsigned char)((hi << 4) | lo);
+    }
+    return 1;
+}
+
 static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                            bs_db_fix_result *stat)
 {
@@ -745,15 +762,15 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     sqlite3_stmt *ins_b = NULL;
     sqlite3_prepare_v2(db,
         "INSERT INTO books_impl(title, author, firstauthor, series, numinseries,"
-        " size, creationtime, updated, hidden, description, drive_file_id)"
-        " VALUES(?1, ?2, ?2, ?3, ?4, 0, ?5, ?5, 0, ?6, ?7)", -1, &ins_b, NULL);
+        " size, creationtime, updated, ts_added, hidden, description, drive_file_id)"
+        " VALUES(?1, ?2, ?2, ?3, ?4, 0, ?5, ?5, ?5, 0, ?6, ?7)", -1, &ins_b, NULL);
     sqlite3_stmt *ins_f = NULL;
     sqlite3_prepare_v2(db,
         "INSERT INTO files(storageid, folder_id, book_id, filename, size, modification_time, fast_hash, ext)"
         " VALUES(2, 1, ?1, ?2, 0, ?3, ?4, ?5)", -1, &ins_f, NULL);
     sqlite3_stmt *ins_h = NULL;
     sqlite3_prepare_v2(db,
-        "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(lower(?1), ?2)", -1, &ins_h, NULL);
+        "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)", -1, &ins_h, NULL);
 
     for (size_t i = 0; i < books->count; ++i) {
         const fixer_book *b = &books->items[i];
@@ -813,18 +830,7 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                         sqlite3_bind_text(ins_f, 2, fname, -1, SQLITE_STATIC);
                         sqlite3_bind_int64(ins_f, 3, now_ts);
                         unsigned char hash_blob[16];
-                        int blob_ok = 0;
-                        if (b->pb_fast_hash && strlen(b->pb_fast_hash) == 32) {
-                            blob_ok = 1;
-                            for (int hi = 0; hi < 16; ++hi) {
-                                unsigned int byte_val = 0;
-                                if (sscanf(b->pb_fast_hash + hi * 2, "%2x", &byte_val) != 1) {
-                                    blob_ok = 0;
-                                    break;
-                                }
-                                hash_blob[hi] = (unsigned char)byte_val;
-                            }
-                        }
+                        int blob_ok = parse_hex_blob16(b->pb_fast_hash, hash_blob);
                         if (blob_ok)
                             sqlite3_bind_blob(ins_f, 4, hash_blob, 16, SQLITE_TRANSIENT);
                         else
@@ -833,8 +839,12 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                         sqlite3_step(ins_f);
                     }
                     if (ins_h) {
+                        unsigned char hblob[16];
                         sqlite3_reset(ins_h);
-                        sqlite3_bind_text(ins_h, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+                        if (parse_hex_blob16(b->pb_fast_hash, hblob))
+                            sqlite3_bind_blob(ins_h, 1, hblob, 16, SQLITE_TRANSIENT);
+                        else
+                            sqlite3_bind_text(ins_h, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
                         sqlite3_bind_int64(ins_h, 2, new_id);
                         sqlite3_step(ins_h);
                     }
@@ -1542,6 +1552,18 @@ static int restore_progress_from_readstat(sqlite3 *db)
             "  position_ts = excluded.position_ts"
             " WHERE (IFNULL(books_settings.opentime,0) = 0 AND IFNULL(books_settings.position_ts,0) = 0 AND IFNULL(books_settings.cpage,0) = 0 AND IFNULL(books_settings.completed,0) = 0)"
             "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
+        sqlite3_stmt *get_old = NULL;
+        sqlite3_prepare_v2(db,
+            "SELECT IFNULL(completed,0), IFNULL(completed_ts,0) FROM books_settings"
+            " WHERE bookid = ?1 AND profileid = 1 LIMIT 1", -1, &get_old, NULL);
+        sqlite3_stmt *fix_cts = NULL;
+        sqlite3_prepare_v2(db,
+            "UPDATE books_settings SET completed_ts = ?2"
+            " WHERE bookid = ?1 AND profileid = 1 AND completed = 1", -1, &fix_cts, NULL);
+        sqlite3_stmt *clr_cts = NULL;
+        sqlite3_prepare_v2(db,
+            "UPDATE books_settings SET completed_ts = NULL"
+            " WHERE bookid = ?1 AND profileid = 1 AND IFNULL(completed, 0) = 0", -1, &clr_cts, NULL);
         if (sqlite3_prepare_v2(db, up_sql, -1, &up, NULL) == SQLITE_OK && up) {
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 const char *fh = (const char *)sqlite3_column_text(sel, 6);
@@ -1560,19 +1582,54 @@ static int restore_progress_from_readstat(sqlite3 *db)
                     target_id = sqlite3_column_int64(find_fh, 0);
                 }
                 if (target_id <= 0) continue;
+
+                int had_row = 0;
+                int old_completed = 0;
+                long long old_cts = 0;
+                if (get_old) {
+                    sqlite3_reset(get_old);
+                    sqlite3_bind_int64(get_old, 1, target_id);
+                    if (sqlite3_step(get_old) == SQLITE_ROW) {
+                        had_row = 1;
+                        old_completed = sqlite3_column_int(get_old, 0);
+                        old_cts = sqlite3_column_int64(get_old, 1);
+                    }
+                }
+
+                int orig_completed = sqlite3_column_int(sel, 3);
+                long long orig_cts = sqlite3_column_int64(sel, 4);
+
                 sqlite3_reset(up);
                 sqlite3_bind_int64(up, 1, target_id);
                 sqlite3_bind_int(up, 2, sqlite3_column_int(sel, 1));
                 sqlite3_bind_int(up, 3, sqlite3_column_int(sel, 2));
-                sqlite3_bind_int(up, 4, sqlite3_column_int(sel, 3));
-                sqlite3_bind_int64(up, 5, sqlite3_column_int64(sel, 4));
+                sqlite3_bind_int(up, 4, orig_completed);
+                sqlite3_bind_int64(up, 5, orig_cts);
                 sqlite3_bind_int64(up, 6, sqlite3_column_int64(sel, 5));
                 if (sqlite3_step(up) == SQLITE_DONE && sqlite3_changes(db) > 0) {
+                    /* Restore real historical completed_ts (PocketBook's completed_ts_insert/update
+                       triggers overwrite it with strftime('%s','now') on INSERT or completed change). */
+                    if (orig_completed == 1) {
+                        long long want_cts = (old_completed == 1 && old_cts > orig_cts) ? old_cts : orig_cts;
+                        if (want_cts > 0 && fix_cts) {
+                            sqlite3_reset(fix_cts);
+                            sqlite3_bind_int64(fix_cts, 1, target_id);
+                            sqlite3_bind_int64(fix_cts, 2, want_cts);
+                            sqlite3_step(fix_cts);
+                        }
+                    } else if (!had_row && clr_cts) {
+                        sqlite3_reset(clr_cts);
+                        sqlite3_bind_int64(clr_cts, 1, target_id);
+                        sqlite3_step(clr_cts);
+                    }
                     restored++;
                 }
             }
             sqlite3_finalize(up);
         }
+        if (clr_cts) sqlite3_finalize(clr_cts);
+        if (fix_cts) sqlite3_finalize(fix_cts);
+        if (get_old) sqlite3_finalize(get_old);
         if (find_fh) sqlite3_finalize(find_fh);
         sqlite3_finalize(sel);
     }
@@ -1650,7 +1707,7 @@ int bs_ensure_explorer_triggers(const char *explorer_path)
         "WHEN IFNULL(OLD.completed, 0) = 1 AND IFNULL(NEW.completed, 0) = 0 "
         "BEGIN "
         "  UPDATE books_settings "
-        "  SET cpage = NULL, npage = NULL "
+        "  SET cpage = 0 "
         "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
         "END; "
         "UPDATE books_settings SET cpage = npage "
@@ -2403,7 +2460,7 @@ int bs_apply_book_file_update(const char *explorer_path,
             sqlite3_finalize(st);
         }
         if (sqlite3_prepare_v2(db, "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)", -1, &st, NULL) == SQLITE_OK) {
-            sqlite3_bind_text(st, 1, new_low, 32, SQLITE_TRANSIENT);
+            sqlite3_bind_blob(st, 1, hash_blob, 16, SQLITE_TRANSIENT);
             sqlite3_bind_int64(st, 2, book_id);
             sqlite3_step(st);
             sqlite3_finalize(st);
@@ -2504,11 +2561,19 @@ int bs_register_local_book_file(const char *explorer_path,
     dir[dlen] = '\0';
     const char *fname = slash + 1;
     const char *dot = strrchr(fname, '.');
-    const char *ext = (dot && dot[1]) ? (dot + 1) : "epub";
+    const char *raw_ext = (dot && dot[1]) ? (dot + 1) : "epub";
+    char ext[16];
+    size_t ei = 0;
+    while (raw_ext[ei] && ei + 1 < sizeof(ext)) {
+        ext[ei] = (char)tolower((unsigned char)raw_ext[ei]);
+        ei++;
+    }
+    ext[ei] = '\0';
 
     struct stat st = {0};
-    long long fsize = (stat(full_path, &st) == 0) ? (long long)st.st_size : 0;
-    long long now_ts = (long long)time(NULL);
+    int have_stat = (stat(full_path, &st) == 0);
+    long long fsize = have_stat ? (long long)st.st_size : 0;
+    long long mtime = (have_stat && st.st_mtime > 0) ? (long long)st.st_mtime : (long long)time(NULL);
 
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
@@ -2531,44 +2596,57 @@ int bs_register_local_book_file(const char *explorer_path,
         }
         if (folder_id > 0) {
             unsigned char hash_blob[16];
-            char fh_low[33] = "";
-            int blob_ok = 0;
-            if (fast_hash && strlen(fast_hash) == 32) {
-                blob_ok = 1;
-                for (int hi = 0; hi < 32; ++hi) {
-                    fh_low[hi] = (char)tolower((unsigned char)fast_hash[hi]);
-                }
-                fh_low[32] = '\0';
-                for (int hi = 0; hi < 16; ++hi) {
-                    unsigned int bv = 0;
-                    if (sscanf(fh_low + hi * 2, "%2x", &bv) != 1) { blob_ok = 0; break; }
-                    hash_blob[hi] = (unsigned char)bv;
-                }
-            }
+            int blob_ok = parse_hex_blob16(fast_hash, hash_blob);
             sqlite3_stmt *ist = NULL;
+            int updated_local = 0;
             if (sqlite3_prepare_v2(db,
-                    "INSERT INTO files(storageid, folder_id, book_id, filename, size, modification_time, fast_hash, ext)"
-                    " SELECT 1, ?1, ?2, ?3, ?4, ?5, ?6, ?7"
-                    " WHERE NOT EXISTS (SELECT 1 FROM files WHERE book_id = ?2 AND storageid = 1)",
+                    "UPDATE files SET folder_id = ?1, filename = ?3, size = ?4, modification_time = ?5, fast_hash = ?6, ext = ?7"
+                    " WHERE book_id = ?2 AND storageid = 1",
                     -1, &ist, NULL) == SQLITE_OK) {
                 sqlite3_bind_int64(ist, 1, folder_id);
                 sqlite3_bind_int64(ist, 2, book_id);
                 sqlite3_bind_text(ist, 3, fname, -1, SQLITE_TRANSIENT);
                 sqlite3_bind_int64(ist, 4, fsize);
-                sqlite3_bind_int64(ist, 5, now_ts);
+                sqlite3_bind_int64(ist, 5, mtime);
+                if (blob_ok) sqlite3_bind_blob(ist, 6, hash_blob, 16, SQLITE_TRANSIENT);
+                else sqlite3_bind_text(ist, 6, fast_hash ? fast_hash : "", -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(ist, 7, ext, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(ist) == SQLITE_DONE && sqlite3_changes(db) > 0) {
+                    updated_local = 1;
+                }
+                sqlite3_finalize(ist);
+            }
+            if (!updated_local && sqlite3_prepare_v2(db,
+                    "INSERT INTO files(storageid, folder_id, book_id, filename, size, modification_time, fast_hash, ext)"
+                    " VALUES(1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    -1, &ist, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(ist, 1, folder_id);
+                sqlite3_bind_int64(ist, 2, book_id);
+                sqlite3_bind_text(ist, 3, fname, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(ist, 4, fsize);
+                sqlite3_bind_int64(ist, 5, mtime);
                 if (blob_ok) sqlite3_bind_blob(ist, 6, hash_blob, 16, SQLITE_TRANSIENT);
                 else sqlite3_bind_text(ist, 6, fast_hash ? fast_hash : "", -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ist, 7, ext, -1, SQLITE_TRANSIENT);
                 sqlite3_step(ist);
                 sqlite3_finalize(ist);
             }
-            if (blob_ok && sqlite3_prepare_v2(db,
-                    "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)",
-                    -1, &ist, NULL) == SQLITE_OK) {
-                sqlite3_bind_text(ist, 1, fh_low, 32, SQLITE_TRANSIENT);
-                sqlite3_bind_int64(ist, 2, book_id);
-                sqlite3_step(ist);
-                sqlite3_finalize(ist);
+            if (blob_ok) {
+                if (sqlite3_prepare_v2(db,
+                        "DELETE FROM books_fast_hashes WHERE book_id = ?1 AND typeof(fast_hash) = 'text'",
+                        -1, &ist, NULL) == SQLITE_OK) {
+                    sqlite3_bind_int64(ist, 1, book_id);
+                    sqlite3_step(ist);
+                    sqlite3_finalize(ist);
+                }
+                if (sqlite3_prepare_v2(db,
+                        "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)",
+                        -1, &ist, NULL) == SQLITE_OK) {
+                    sqlite3_bind_blob(ist, 1, hash_blob, 16, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(ist, 2, book_id);
+                    sqlite3_step(ist);
+                    sqlite3_finalize(ist);
+                }
             }
         }
         sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);

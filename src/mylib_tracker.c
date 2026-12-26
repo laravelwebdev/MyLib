@@ -85,11 +85,6 @@ static const char *SCHEMA =
     "  recovered INTEGER NOT NULL DEFAULT 0,"
     "  PRIMARY KEY (fast_hash, start_time));";
 
-static const char *MIGRATE =
-    "INSERT OR IGNORE INTO sessions_archived"
-    " SELECT * FROM sessions WHERE recovered = 1;"
-    "DELETE FROM sessions WHERE recovered = 1;";
-
 static int exec1(sqlite3 *db, const char *sql)
 {
     char *err = NULL;
@@ -99,21 +94,6 @@ static int exec1(sqlite3 *db, const char *sql)
         return -1;
     }
     return 0;
-}
-
-static int migrate_completed_ts(sqlite3 *db)
-{
-    sqlite3_stmt *st = NULL;
-    int found = 0;
-    if (sqlite3_prepare_v2(db, "PRAGMA table_info(books)", -1, &st, NULL) != SQLITE_OK)
-        return -1;
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        const char *col = (const char *)sqlite3_column_text(st, 1);
-        if (col && !strcmp(col, "completed_ts"))
-            found = 1;
-    }
-    sqlite3_finalize(st);
-    return found ? 0 : exec1(db, "ALTER TABLE books ADD COLUMN completed_ts INTEGER NOT NULL DEFAULT 0");
 }
 
 static void tracker_close(tracker *t)
@@ -134,8 +114,6 @@ static int tracker_init(tracker *t, const char *stats_path, const char *explorer
     sqlite3_busy_timeout(t->stats, 2000);
     if (exec1(t->stats, "BEGIN IMMEDIATE") != 0
         || exec1(t->stats, SCHEMA) != 0
-        || migrate_completed_ts(t->stats) != 0
-        || exec1(t->stats, MIGRATE) != 0
         || exec1(t->stats, "COMMIT") != 0) {
         sqlite3_exec(t->stats, "ROLLBACK", NULL, NULL, NULL);
         tracker_close(t);
