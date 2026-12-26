@@ -1335,7 +1335,7 @@ static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
 static void sync_readstat_with_redis(const char *url, const char *token,
                                      bs_db_fix_progress_cb cb)
 {
-    report_prog(cb, 95, "Syncing reading stats with Redis...");
+    report_prog(cb, 97, "Syncing reading stats with Redis...");
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
     char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
 
@@ -1493,7 +1493,7 @@ static int download_missing_covers_batch(const fixer_book_list *books,
         char step[96];
         snprintf(step, sizeof(step), "Downloading cover %d/%d...",
                  done_count, total_missing);
-        report_prog(cb, 94 + (done_count * 5) / total_missing, step);
+        report_prog(cb, 90 + (done_count * 6) / total_missing, step);
         if (download_url_to_file(b->cover_image, out_path)) {
             downloaded++;
         }
@@ -1605,7 +1605,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             return -1;
         }
 
-        report_prog(cb, 10, "Reading Redis config...");
+        report_prog(cb, 10, "Reading configuration...");
         char *cfg_json = NULL;
         size_t cfg_sz = 0;
         if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
@@ -1630,7 +1630,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         free(cfg_json);
 
         /* Online-only: fetch directly from Upstash Redis (no offline cache fallback). */
-        report_prog(cb, 25, "Connecting to Upstash Redis...");
+        report_prog(cb, 22, "Connecting to Redis...");
         char *resp = fetch_upstash_hgetall(url, token);
         if (!resp) {
             sqlite3_close(mem);
@@ -1638,7 +1638,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             return -1;
         }
 
-        report_prog(cb, 50, "Parsing metadata from Redis...");
+        report_prog(cb, 40, "Downloading metadata from Redis...");
         if (!parse_redis_hgetall_json(mem, resp, &books) || books.count == 0) {
             free_book_list(&books);
             free(resp);
@@ -1653,7 +1653,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
 
     /* Back up and modify explorer-3.db only when DB operations are requested. */
     if (do_redis || do_cleanup || do_progress) {
-        report_prog(cb, 65, "Backing up explorer-3.db...");
+        report_prog(cb, 55, "Backing up library database...");
         char backup_path[1024];
         int bn = snprintf(backup_path, sizeof(backup_path), "%s.pbdbfixer-bak",
                           explorer_path);
@@ -1685,18 +1685,18 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
 
         int tx_ok = 1;
         if (do_redis) {
-            report_prog(cb, 80, "Syncing metadata & genres...");
+            report_prog(cb, 68, "Syncing book metadata & genres...");
             tx_ok = sync_json_to_db(db, &books, out);
             if (tx_ok) {
                 out->books_synced = sync_sort_fields(db);
             }
         }
         if (tx_ok && do_cleanup) {
-            report_prog(cb, 88, "Cleaning ghost books...");
+            report_prog(cb, 78, "Cleaning ghost books...");
             out->ghost_books_cleaned = remove_ghost_books(db);
         }
         if (tx_ok && do_progress) {
-            report_prog(cb, 92, "Fixing read progress...");
+            report_prog(cb, 86, "Fixing reading progress...");
             int fixed = 0;
             fixed += restore_progress_from_readstat(db);
             if (sqlite3_exec(db,
@@ -1748,12 +1748,38 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     if (do_redis) {
         sync_readstat_with_redis(url, token, cb);
     }
-    report_prog(cb, 100, "Sync complete!");
+    report_prog(cb, 100, "Sync complete.");
 
-    snprintf(out->message, sizeof(out->message),
-             "Upd:%d Ghost:%d Prog:%d Cov:%d",
-             out->books_updated, out->ghost_books_cleaned,
-             out->progress_fixed, out->covers_downloaded);
+    {
+        char *p = out->message;
+        size_t rem = sizeof(out->message);
+        int wrote = 0;
+        if (do_redis) {
+            int n = snprintf(p, rem, "Books updated: %d\n", out->books_updated);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+        }
+        if (do_cleanup) {
+            int n = snprintf(p, rem, "Ghost books removed: %d\n", out->ghost_books_cleaned);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            if (out->system_folders_cleaned > 0) {
+                n = snprintf(p, rem, "Temp folders cleaned: %d\n", out->system_folders_cleaned);
+                if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            }
+        }
+        if (do_progress) {
+            int n = snprintf(p, rem, "Reading progress fixed: %d\n", out->progress_fixed);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+        }
+        if (do_covers) {
+            int n = snprintf(p, rem, "Covers downloaded: %d\n", out->covers_downloaded);
+            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+        }
+        if (wrote > 0 && p > out->message && p[-1] == '\n') {
+            p[-1] = '\0';
+        } else if (wrote == 0) {
+            set_msg(out, "Sync finished with no changes.");
+        }
+    }
     return 0;
 }
 

@@ -657,6 +657,15 @@ static const std::string &get_book_synopsis(int idx) {
     return g_detail_synopsis;
 }
 
+static const std::vector<CatEntry> &get_cat_list_by_kind(int kind) {
+    if (kind == 1) return g_cat_genre;
+    if (kind == 2) return g_cat_series;
+    if (kind == 3) return g_cat_authors;
+    if (kind == 4) return g_cat_favs;
+    if (kind == 5) return g_collections;
+    return g_cat_status;
+}
+
 #include "view_detail.h"
 #include "view_home.h"
 static bool g_app_visible = true;
@@ -689,10 +698,15 @@ static void on_gdrive_progress(int pct, const char *step) {
 }
 
 static void on_sync_progress(int pct, const char *step) {
+    static std::string s_last_step;
     static int s_last_pct = -1;
-    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 10) {
+    std::string cur = step ? step : "";
+    bool is_cover = (cur.rfind("Downloading cover", 0) == 0);
+    bool step_changed = (!is_cover && cur != s_last_step);
+    if (step_changed || pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 5) {
+        s_last_step = (pct >= 100) ? "" : cur;
         s_last_pct = (pct >= 100) ? -1 : pct;
-        UpdateProgressbar(step ? step : "", pct);
+        UpdateProgressbar(cur.c_str(), pct);
     }
 }
 
@@ -833,15 +847,6 @@ static void open_native_cover_menu(int x, int y) {
     menu[4] = {ITEM_ACTIVE,    4, s_dl,        nullptr};
     menu[5] = {0,              0, nullptr,     nullptr};
     OpenMenu(menu, 0, x, y, cover_menu_handler);
-}
-
-static const std::vector<CatEntry> &get_cat_list_by_kind(int kind) {
-    if (kind == 1) return g_cat_genre;
-    if (kind == 2) return g_cat_series;
-    if (kind == 3) return g_cat_authors;
-    if (kind == 4) return g_cat_favs;
-    if (kind == 5) return g_collections;
-    return g_cat_status;
 }
 
 static void open_category_list_view(int kind) {
@@ -1458,7 +1463,7 @@ static int main_handler(int type, int par1, int par2) {
                     Message(sync_ok ? ICON_INFORMATION : ICON_ERROR,
                             sync_ok ? "Sync Complete" : "Sync Failed",
                             res.message[0] ? res.message : (sync_ok ? "Sync finished." : "Sync failed."),
-                            3500);
+                            5000);
                 }
             }
             ptr_down_ms = 0;

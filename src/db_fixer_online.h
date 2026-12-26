@@ -24,7 +24,7 @@ typedef struct {
     int system_folders_cleaned;
     int progress_fixed;
     int covers_downloaded;
-    char message[192];
+    char message[256];
 } bs_db_fix_result;
 
 int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
