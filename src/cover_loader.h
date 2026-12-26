@@ -107,6 +107,20 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
             int bot = g10 * (256 - fx) + g11 * fx;
             drow[draw_x + dx] = static_cast<unsigned char>((top * (256 - fy) + bot * fy) >> 16);
         }
+        // Seamless clamp-to-edge fill for left & right margins (averages 2 edge px to soften JPEG ringing)
+        if (draw_x > 0) {
+            unsigned char lc = (draw_w >= 2)
+                ? static_cast<unsigned char>((drow[draw_x] + drow[draw_x + 1]) >> 1)
+                : drow[draw_x];
+            std::memset(drow, lc, static_cast<size_t>(draw_x));
+        }
+        int right_start = draw_x + draw_w;
+        if (right_start < dst_w) {
+            unsigned char rc = (draw_w >= 2)
+                ? static_cast<unsigned char>((drow[right_start - 1] + drow[right_start - 2]) >> 1)
+                : drow[right_start - 1];
+            std::memset(drow + right_start, rc, static_cast<size_t>(dst_w - right_start));
+        }
     }
     std::free(src);
     return dst;
