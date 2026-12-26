@@ -175,6 +175,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     int b_left = 0;
     bool b_done = false;
     double b_ppm = 0.0;
+    int div1_y_dyn = sy + 252;
 
     if (idx >= 0 && idx < static_cast<int>(all_books.size())) {
         const BookItem &hb = all_books[idx];
@@ -232,12 +233,14 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
             }
         }
         int sub_y = std::max(sy + 162, ty + max_tl * tlh + 6);
-        DrawTextRect(sx + 32, sub_y, sw - 64, 30, sub.c_str(), ALIGN_LEFT | DOTS);
-        draw_progress_bar(sx + 32, sub_y + 38, sw - 64, 12, b_pct);
+        DrawTextRect(sx + 32, sub_y, sw - 64, 38, sub.c_str(), ALIGN_LEFT | DOTS);
+        int bar_y = sub_y + 48;
+        draw_progress_bar(sx + 32, bar_y, sw - 64, 12, b_pct);
+        div1_y_dyn = std::max(sy + 252, bar_y + 30);
     }
 
     // 3-Column Per-Book KPI Row: Time read | Time left | Pages / min
-    int div1_y = sy + 240;
+    int div1_y = div1_y_dyn;
     DrawLine(sx + 32, div1_y, sx + sw - 32, div1_y, LGRAY);
     int kpi_y = div1_y + 30;
     int col_w = (sw - 64) / 3;
