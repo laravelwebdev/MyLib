@@ -782,6 +782,15 @@ static void run_cover_download_action() {
     draw_ui();
 }
 
+static void refresh_if_db_changed() {
+    if (!g_data_loaded || check_db_changed()) {
+        load_data();
+        load_betterstats_year(g_stats_year);
+        load_betterstats_month(g_cal_year, g_cal_month);
+        update_category_books();
+    }
+}
+
 static int main_handler(int type, int par1, int par2) {
     switch (type) {
     case EVT_INIT: {
@@ -820,16 +829,13 @@ static int main_handler(int type, int par1, int par2) {
     }
     case EVT_SHOW:
         dbg_log("EVT_SHOW");
-        if (!g_data_loaded || check_db_changed()) {
-            load_data();
-            load_betterstats_year(g_stats_year);
-            load_betterstats_month(g_cal_year, g_cal_month);
-            update_category_books();
-        }
+        g_app_visible = true;
+        refresh_if_db_changed();
         draw_ui();
         dbg_log("EVT_SHOW draw_ui done");
         break;
     case EVT_REPAINT:
+        refresh_if_db_changed();
         draw_ui();
         break;
     case EVT_KEYPRESS:
@@ -946,6 +952,7 @@ static int main_handler(int type, int par1, int par2) {
                             g_page = (g_page > 1) ? g_page - 1 : 0;
                         }
                     }
+                    refresh_if_db_changed();
                     draw_ui();
                 }
                 break;
@@ -1104,6 +1111,7 @@ static int main_handler(int type, int par1, int par2) {
             if (r_detail_stats_btn.contains(par1, par2)) {
                 show_detail_view = false;
                 g_page = 1;
+                refresh_if_db_changed();
                 draw_ui();
                 ptr_down_ms = 0;
                 break;
@@ -1581,6 +1589,7 @@ static int main_handler(int type, int par1, int par2) {
                         } else {
                             g_desc_scroll_line = 0;
                             show_detail_view = true;
+                            refresh_if_db_changed();
                         }
                         draw_ui();
                         break;
