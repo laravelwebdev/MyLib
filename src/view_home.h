@@ -330,33 +330,31 @@ static void draw_ui() {
     int dock_h = 0;
     int dock_y = UH - 16;
 
-    if (!show_gallery_view) {
-        if (show_detail_view) {
-            draw_book_detail_view(W, dock_y, dock_h, selected_book_idx);
-            draw_cover_popups(W, dock_y);
-            eink_flush(false);
-            return;
-        }
-        if (g_page == 1) {
-            draw_overview_page(W, dock_y);
-            eink_flush(false);
-            return;
-        }
-        if (g_page == 2) {
-            draw_streak_page(W, dock_y);
-            eink_flush(false);
-            return;
-        }
-        if (g_page == 3) {
-            draw_calendar_page(W, dock_y);
-            eink_flush(false);
-            return;
-        }
-        if (g_page == 4) {
-            draw_year_page(W, dock_y);
-            eink_flush(false);
-            return;
-        }
+    if (show_detail_view) {
+        draw_book_detail_view(W, dock_y, dock_h, selected_book_idx);
+        draw_cover_popups(W, dock_y);
+        eink_flush(false);
+        return;
+    }
+    if (g_page == 1) {
+        draw_overview_page(W, dock_y);
+        eink_flush(false);
+        return;
+    }
+    if (g_page == 2) {
+        draw_streak_page(W, dock_y);
+        eink_flush(false);
+        return;
+    }
+    if (g_page == 3) {
+        draw_calendar_page(W, dock_y);
+        eink_flush(false);
+        return;
+    }
+    if (g_page == 4) {
+        draw_year_page(W, dock_y);
+        eink_flush(false);
+        return;
     }
 
     if (g_list_kind != 0) {
@@ -367,81 +365,6 @@ static void draw_ui() {
 
     if (show_filter_menu) {
         draw_filter_hub_view(W, dock_y);
-        eink_flush(false);
-        return;
-    }
-
-    if (show_apps_view) {
-        r_view_close = {24, 8, 220, 80};
-        draw_chevron_left(64, 48, 12, BLACK);
-        SetFont(f_med, BLACK);
-        DrawTextRect(88, 18, 160, 60, "Back", ALIGN_LEFT | VALIGN_MIDDLE);
-        SetFont(f_title, BLACK);
-        DrawTextRect(230, 18, W - 460, 60, "Applications", ALIGN_CENTER | VALIGN_MIDDLE);
-        DrawLine(56, 94, W - 56, 94, LGRAY);
-
-        int cols = 4, cell_w = (W - 112) / cols, cell_h = 230;
-        for (int i = 0; i < 15; ++i) {
-            int col = i % cols, row = i / cols;
-            int ax = 56 + col * cell_w;
-            int ay = 130 + row * cell_h;
-            r_app_slots[i] = {ax, ay, cell_w, cell_h};
-            ibitmap *ic = nullptr;
-            if (ic) {
-                DrawBitmap(ax + (cell_w - ic->width) / 2, ay + 24, ic);
-            }
-            SetFont(f_small, BLACK);
-            DrawTextRect(ax + 8, ay + 146, cell_w - 16, 44, "", ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
-        }
-        eink_flush(false);
-        return;
-    }
-
-    if (show_gallery_view) {
-        std::string cat_label = categories.empty() ? "ALL BOOKS" : categories[cat_index];
-        r_view_close = {24, 8, 220, 80};
-        draw_chevron_left(64, 48, 12, BLACK);
-        SetFont(f_med, BLACK);
-        DrawTextRect(88, 18, 160, 60, "Back", ALIGN_LEFT | VALIGN_MIDDLE);
-        SetFont(f_title, BLACK);
-        DrawTextRect(230, 18, W - 460, 60, cat_label.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
-        DrawLine(56, 94, W - 56, 94, LGRAY);
-
-        int cols = 4;
-        int gw = 236, gh = 420, gx_gap = 69, gy_gap = 16;
-        int gx0 = 56, gy0 = 112;
-        int total_items = static_cast<int>(cat_book_indices.size());
-        int total_pages = std::max(1, (total_items + 11) / 12);
-        if (gallery_page >= total_pages) gallery_page = total_pages - 1;
-        int start = gallery_page * 12;
-
-        for (int i = 0; i < 12; ++i) {
-            int col = i % cols, row = i / cols;
-            int bx = gx0 + col * (gw + gx_gap);
-            int by = gy0 + row * (gh + gy_gap);
-            r_gal_slots[i] = {bx, by, gw, gh};
-            if (start + i < total_items) {
-                BookItem &b = all_books[cat_book_indices[start + i]];
-                draw_cover(bx, by, gw, 354, b, 2);
-                SetFont(f_tiny, BLACK);
-                DrawTextRect(bx, by + 360, gw, 56, clean_title(b.title).c_str(), ALIGN_LEFT | DOTS);
-            }
-        }
-
-        int py = UH - 88;
-        r_gal_prev = {40, py - 8, 180, 68};
-        r_gal_next = {W - 220, py - 8, 180, 68};
-        int c_prev = (gallery_page > 0) ? BLACK : MGRAY;
-        int c_next = (gallery_page + 1 < total_pages) ? BLACK : MGRAY;
-        DrawLine(56, py - 14, W - 56, py - 14, LGRAY);
-        SetFont(f_small, c_prev);
-        DrawTextRect(56, py, 160, 52, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
-        SetFont(f_small, c_next);
-        DrawTextRect(W - 216, py, 160, 52, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
-        char pbuf[48];
-        std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", gallery_page + 1, total_pages);
-        SetFont(f_small, BLACK);
-        DrawTextRect(230, py, W - 460, 52, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
         eink_flush(false);
         return;
     }
@@ -460,7 +383,6 @@ static void draw_ui() {
     r_books_badge = {sync_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_stats_btn   = {stats_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_search_btn  = {search_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
-    r_more_btn = {0, 0, 0, 0};
 
     bool has_search = (g_search_query[0] != '\0');
     draw_circle_icon_btn(search_cx, btn_cy, btn_r, 0, has_search);

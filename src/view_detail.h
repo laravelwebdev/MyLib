@@ -36,7 +36,7 @@ static void draw_collection_popup(int W, int dock_y) {
 
     int ry = iy + ih + 26;
     DrawLine(px + 38, ry - 1, px + pw - 38, ry - 1, LGRAY);
-    for (int i = 0; i < 8; ++i) { r_coll_rows[i] = {0, 0, 0, 0}; r_coll_del[i] = {0, 0, 0, 0}; }
+    for (int i = 0; i < 8; ++i) { r_coll_rows[i] = {0, 0, 0, 0}; }
     if (rows == 0) {
         SetFont(f_small, MGRAY);
         DrawTextRect(px + 38, ry, pw - 76, row_h, "No existing collections", ALIGN_CENTER | VALIGN_MIDDLE);
@@ -167,7 +167,6 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
 
     SetFont(f_label, DGRAY);
     DrawTextRect(sx + 32, sy + 14, sw - 64, 48, "BOOK STATS", ALIGN_LEFT | VALIGN_MIDDLE);
-    r_detail_stats_btn = {0, 0, 0, 0};
 
     DrawLine(sx + 32, sy + 72, sx + sw - 32, sy + 72, LGRAY);
 

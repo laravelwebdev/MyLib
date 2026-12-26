@@ -101,26 +101,6 @@ static int exec1(sqlite3 *db, const char *sql)
     return 0;
 }
 
-static int migrate_fast_hash_col(sqlite3 *db, const char *table)
-{
-    sqlite3_stmt *st = NULL;
-    char pragma[64];
-    snprintf(pragma, sizeof(pragma), "PRAGMA table_info(%s)", table);
-    int found = 0;
-    if (sqlite3_prepare_v2(db, pragma, -1, &st, NULL) != SQLITE_OK)
-        return -1;
-    while (sqlite3_step(st) == SQLITE_ROW) {
-        const char *col = (const char *)sqlite3_column_text(st, 1);
-        if (col && !strcmp(col, "fast_hash"))
-            found = 1;
-    }
-    sqlite3_finalize(st);
-    if (found) return 0;
-    char alter[96];
-    snprintf(alter, sizeof(alter), "ALTER TABLE %s ADD COLUMN fast_hash TEXT", table);
-    return exec1(db, alter);
-}
-
 static int migrate_completed_ts(sqlite3 *db)
 {
     sqlite3_stmt *st = NULL;
@@ -155,8 +135,6 @@ static int tracker_init(tracker *t, const char *stats_path, const char *explorer
     if (exec1(t->stats, "BEGIN IMMEDIATE") != 0
         || exec1(t->stats, SCHEMA) != 0
         || migrate_completed_ts(t->stats) != 0
-        || migrate_fast_hash_col(t->stats, "books") != 0
-        || migrate_fast_hash_col(t->stats, "sessions") != 0
         || exec1(t->stats, MIGRATE) != 0
         || exec1(t->stats, "COMMIT") != 0) {
         sqlite3_exec(t->stats, "ROLLBACK", NULL, NULL, NULL);
@@ -191,7 +169,7 @@ static const char *STATE_SQL =
     "          FROM files f WHERE f.book_id = s.bookid ORDER BY f.storageid LIMIT 1), '')"
     " FROM books_settings s JOIN books_impl b ON b.id = s.bookid"
     " WHERE s.opentime > 0 AND s.position_ts > 0"
-    " ORDER BY s.opentime DESC LIMIT 1";
+    " ORDER BY MAX(IFNULL(s.position_ts, 0), IFNULL(s.opentime, 0)) DESC LIMIT 1";
 
 static void fill_state(sqlite3_stmt *st, pb_state *out)
 {
@@ -429,9 +407,25 @@ static void refresh_current(tracker *t)
         if (sqlite3_step(st) == SQLITE_ROW) {
             const int64_t position_ts = sqlite3_column_int64(st, 0);
             const int cpage = sqlite3_column_int(st, 1);
-            t->cur_row_moved += cpage > t->cur_pages_last
+            int delta = cpage > t->cur_pages_last
                 ? cpage - t->cur_pages_last
                 : t->cur_pages_last - cpage;
+            if (delta >= 5) {
+                sqlite3_stmt *jst = NULL;
+                if (t->cur_fast_hash[0] &&
+                    sqlite3_prepare_v2(t->stats,
+                        "UPDATE sessions SET pages_start = ?3, pages_end = ?3"
+                        " WHERE fast_hash = lower(?1) AND start_time = ?2",
+                        -1, &jst, NULL) == SQLITE_OK) {
+                    sqlite3_bind_text(jst, 1, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(jst, 2, t->cur_row_start);
+                    sqlite3_bind_int(jst, 3, cpage);
+                    sqlite3_step(jst);
+                    sqlite3_finalize(jst);
+                }
+            } else {
+                t->cur_row_moved += delta;
+            }
             t->cur_pages_last = cpage;
             sqlite3_stmt *update = NULL;
             if (sqlite3_prepare_v2(t->stats,
@@ -650,6 +644,18 @@ static int watch_library(const char *db_path)
     return fd;
 }
 
+static int inotify_has_explorer_db(const char *buf, ssize_t len)
+{
+    ssize_t off = 0;
+    while (off + (ssize_t)sizeof(struct inotify_event) <= len) {
+        const struct inotify_event *ev = (const struct inotify_event *)(buf + off);
+        if (ev->len > 0 && strncmp(ev->name, "explorer-3.db", 13) == 0)
+            return 1;
+        off += (ssize_t)sizeof(struct inotify_event) + (ssize_t)ev->len;
+    }
+    return 0;
+}
+
 static void wait_for_library_change(int wfd)
 {
     if (wfd < 0) {
@@ -660,18 +666,31 @@ static void wait_for_library_change(int wfd)
         }
         return;
     }
-    fd_set r;
-    FD_ZERO(&r);
-    FD_SET(wfd, &r);
-    struct timeval tv = {POLL_SECONDS, 0};
-    if (select(wfd + 1, &r, NULL, NULL, &tv) > 0) {
+    const time_t deadline = time(NULL) + POLL_SECONDS;
+    while (running) {
+        time_t now = time(NULL);
+        if (now >= deadline)
+            return;
+        fd_set r;
+        FD_ZERO(&r);
+        FD_SET(wfd, &r);
+        struct timeval tv = {deadline - now, 0};
+        if (select(wfd + 1, &r, NULL, NULL, &tv) <= 0)
+            return;
         char buf[4096];
-        while (read(wfd, buf, sizeof(buf)) > 0)
-            ;
-        const struct timespec settle = {DEBOUNCE_SECONDS, 0};
-        nanosleep(&settle, NULL);
-        while (read(wfd, buf, sizeof(buf)) > 0)
-            ;
+        int relevant = 0;
+        ssize_t n;
+        while ((n = read(wfd, buf, sizeof(buf))) > 0) {
+            if (inotify_has_explorer_db(buf, n))
+                relevant = 1;
+        }
+        if (relevant) {
+            const struct timespec settle = {DEBOUNCE_SECONDS, 0};
+            nanosleep(&settle, NULL);
+            while (read(wfd, buf, sizeof(buf)) > 0)
+                ;
+            return;
+        }
     }
 }
 
@@ -708,6 +727,17 @@ int mylib_tracker_run(void)
         struct stat cur_st;
         if (stat(STATS_DB, &cur_st) != 0 || cur_st.st_ino != stats_ino || cur_st.st_dev != stats_dev) {
             tracker_close(&t);
+            t.cur_book = 0;
+            t.cur_open = 0;
+            t.cur_pos_ts = 0;
+            t.cur_fast_hash[0] = '\0';
+            t.cur_row_base = 0;
+            t.cur_row_present = 0;
+            t.cur_last_present = 0;
+            t.cur_budget_used = 0;
+            t.cur_row_moved = 0;
+            t.cur_pages_last = 0;
+            t.cur_row_start = 0;
             if (tracker_init(&t, STATS_DB, EXPLORER_DB) == 0) {
                 stats_ino = (stat(STATS_DB, &db_st) == 0) ? db_st.st_ino : 0;
                 stats_dev = (stats_ino != 0) ? db_st.st_dev : 0;

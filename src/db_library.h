@@ -7,6 +7,8 @@ static void load_data() {
     free_all_covers();
     clear_mini_covers();
     all_books.clear();
+    g_book_hash_map.clear();
+    g_book_id_map.clear();
     categories.clear();
     g_stats = GlobalStats{};
 
@@ -85,22 +87,18 @@ static void load_data() {
                 item.storage_id = sqlite3_column_int(stmt, 17);
                 item.ts_added = sqlite3_column_int64(stmt, 18);
                 item.favorite = sqlite3_column_int(stmt, 19);
-                // If files.fast_hash is stored as ASCII hex bytes, SerializationUtils::ToHex(raw) doubles it
-                if (!item.fast_hash.empty()) {
-                    std::string raw_bytes;
-                    raw_bytes.reserve(item.fast_hash.size() / 2);
-                    for (size_t hi = 0; hi + 1 < item.fast_hash.size(); hi += 2) {
-                        unsigned int bv = 0;
-                        if (std::sscanf(item.fast_hash.c_str() + hi, "%2x", &bv) == 1) {
-                            raw_bytes.push_back(static_cast<char>(bv));
+                {
+                    std::string ct = item.title;
+                    size_t up = ct.find('_');
+                    if (up >= 10 && up <= 16 && up + 1 < ct.size()) {
+                        bool digits = true;
+                        for (size_t di = 0; di < up; ++di) {
+                            if (!std::isdigit(static_cast<unsigned char>(ct[di]))) { digits = false; break; }
                         }
+                        if (digits) ct = ct.substr(up + 1);
                     }
-                    static const char *hex_chars = "0123456789abcdef";
-                    item.raw_hash_hex.reserve(raw_bytes.size() * 2);
-                    for (unsigned char c : raw_bytes) {
-                        item.raw_hash_hex.push_back(hex_chars[(c >> 4) & 0xF]);
-                        item.raw_hash_hex.push_back(hex_chars[c & 0xF]);
-                    }
+                    item.title_sort_key = trim_lower(ct);
+                    item.author_sort_key = trim_lower(item.author);
                 }
 
                 g_stats.total_books++;
@@ -115,9 +113,9 @@ static void load_data() {
             }
             sqlite3_finalize(stmt);
 
-            // Build O(1) lookup maps for collections & session stats
-            std::unordered_map<long long, int> id_to_idx;
-            std::unordered_map<std::string, int> hash_to_idx;
+            // Build O(1) lookup maps for collections, session stats, and Calendar/Year views
+            std::unordered_map<long long, int> &id_to_idx = g_book_id_map;
+            std::unordered_map<std::string, int> &hash_to_idx = g_book_hash_map;
             id_to_idx.reserve(all_books.size());
             hash_to_idx.reserve(all_books.size());
             for (int bi = 0; bi < static_cast<int>(all_books.size()); ++bi) {
@@ -232,16 +230,8 @@ static void load_data() {
                 g_cat_authors.push_back({"AUTHOR: " + upper_str(kv.first), kv.first, kv.second});
             }
         }
-        sqlite3_close(db);
     }
-
-    std::unordered_map<std::string, int> hash_to_idx;
-    hash_to_idx.reserve(all_books.size());
-    for (int bi = 0; bi < static_cast<int>(all_books.size()); ++bi) {
-        if (!all_books[bi].fast_hash.empty()) {
-            hash_to_idx[all_books[bi].fast_hash] = bi;
-        }
-    }
+    if (db) sqlite3_close(db);
 
     sqlite3 *bsdb = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
@@ -262,8 +252,8 @@ static void load_data() {
                 g_stats.total_seconds += secs;
                 sess_pages += pg;
                 if (!fh.empty()) {
-                    auto it = hash_to_idx.find(fh);
-                    if (it != hash_to_idx.end()) {
+                    auto it = g_book_hash_map.find(fh);
+                    if (it != g_book_hash_map.end()) {
                         all_books[it->second].read_seconds += secs;
                         all_books[it->second].pages_read_stat += pg;
                     }
@@ -378,8 +368,8 @@ static void load_data() {
             }
             sqlite3_finalize(stmt);
         }
-        sqlite3_close(bsdb);
     }
+    if (bsdb) sqlite3_close(bsdb);
     if (prev_selected_id >= 0) {
         for (size_t i = 0; i < all_books.size(); ++i) {
             if (all_books[i].id == prev_selected_id) {
@@ -424,10 +414,12 @@ static void load_betterstats_year(int year) {
             }
             sqlite3_finalize(stmt);
         }
-        // Finished books saved in readstat.db
-        const char *fsql =
+        // Finished books saved in readstat.db (filtered directly by year in SQL)
+        char fsql[256];
+        std::snprintf(fsql, sizeof(fsql),
             "SELECT date(completed_ts,'unixepoch','localtime'), IFNULL(title,'?'), IFNULL(fast_hash,''), IFNULL(cover,'') "
-            "FROM books WHERE completed=1 AND completed_ts>0 ORDER BY completed_ts";
+            "FROM books WHERE completed=1 AND completed_ts>0 "
+            "AND strftime('%%Y',completed_ts,'unixepoch','localtime')='%04d' ORDER BY completed_ts", year);
         if (sqlite3_prepare_v2(bsdb, fsql, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
                 const char *ds = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
@@ -457,20 +449,22 @@ static void load_betterstats_year(int year) {
             }
             sqlite3_finalize(stmt);
         }
-        sqlite3_close(bsdb);
     }
+    if (bsdb) sqlite3_close(bsdb);
 
-    // Finished books in explorer-3.db (matches better-stats finished_books())
+    // Finished books in explorer-3.db (matches better-stats finished_books(), filtered by year in SQL)
     sqlite3 *edb = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &edb, SQLITE_OPEN_READONLY, nullptr) == 0 && edb) {
         sqlite3_busy_timeout(edb, 2000);
-        const char *esql =
+        char esql[512];
+        std::snprintf(esql, sizeof(esql),
             "SELECT date(s.completed_ts,'unixepoch','localtime'), IFNULL(b.title,'?'), b.id, "
             "IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32 "
             "        THEN lower(f.fast_hash) ELSE lower(hex(f.fast_hash)) END "
             "        FROM files f WHERE f.book_id=b.id AND f.fast_hash IS NOT NULL LIMIT 1),'') "
             "FROM books_settings s JOIN books_impl b ON b.id=s.bookid "
-            "WHERE s.completed=1 AND s.completed_ts>0 ORDER BY s.completed_ts";
+            "WHERE s.completed=1 AND s.completed_ts>0 "
+            "AND strftime('%%Y',s.completed_ts,'unixepoch','localtime')='%04d' ORDER BY s.completed_ts", year);
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(edb, esql, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -500,8 +494,8 @@ static void load_betterstats_year(int year) {
             }
             sqlite3_finalize(stmt);
         }
-        sqlite3_close(edb);
     }
+    if (edb) sqlite3_close(edb);
 
     int run = 0;
     int best_start_doy = 0;
@@ -557,8 +551,8 @@ static void load_betterstats_month(int year, int month) {
             }
             sqlite3_finalize(stmt);
         }
-        sqlite3_close(bsdb);
     }
+    if (bsdb) sqlite3_close(bsdb);
 }
 
 
@@ -583,8 +577,8 @@ static void toggle_book_favorite(int idx) {
             sqlite3_step(st);
             sqlite3_finalize(st);
         }
-        sqlite3_close(db);
     }
+    if (db) sqlite3_close(db);
     bk.favorite = new_fav;
     int fav_cnt = 0;
     for (const auto &b : all_books) if (b.favorite) ++fav_cnt;
@@ -647,8 +641,8 @@ static void add_book_to_collection(int idx, const std::string &raw_name) {
                 sqlite3_finalize(st);
             }
         }
-        sqlite3_close(db);
     }
+    if (db) sqlite3_close(db);
 
     bool already = false;
     for (const auto &cn : bk.collections) {
@@ -705,8 +699,8 @@ static void toggle_book_collection(int idx, const std::string &cname) {
                 sqlite3_finalize(st);
             }
         }
-        sqlite3_close(db);
     }
+    if (db) sqlite3_close(db);
 
     bk.collections.erase(bk.collections.begin() + found_pos);
     std::string key = "COLLECTION: " + target_up;
@@ -744,8 +738,8 @@ static void delete_collection(const std::string &cname) {
                 sqlite3_finalize(st);
             }
         }
-        sqlite3_close(db);
     }
+    if (db) sqlite3_close(db);
 
     std::string target_up = upper_str(cname);
     for (auto &bk : all_books) {

@@ -35,8 +35,9 @@ struct BookItem {
     std::string cloud_path;
     std::string fast_hash;
     std::string pending_fast_hash;
-    std::string raw_hash_hex;
     std::string resource_id;
+    std::string title_sort_key;
+    std::string author_sort_key;
     int storage_id = 1;
     int is_cloud = 0;
     int is_local = 0;
@@ -95,10 +96,7 @@ static std::vector<int> cat_book_indices;
 static GlobalStats g_stats;
 
 static int cat_index = 0;
-static int shelf_offset = 0;
-static bool show_gallery_view = false;
 static int gallery_page = 0;
-static bool show_apps_view = false;
 static bool show_detail_view = false;
 static int selected_book_idx = 0;
 static std::string g_detail_synopsis;
@@ -122,7 +120,7 @@ static int ptr_last_x = 0;
 static int ptr_last_y = 0;
 
 static Rect r_cal_prev, r_cal_next;
-static Rect r_detail_back, r_detail_stats_btn;
+static Rect r_detail_back;
 static Rect r_cal_days[31];
 static Rect r_year_rows[12];
 static Rect r_popup_box, r_popup_close, r_popup_prev, r_popup_next;
@@ -184,16 +182,17 @@ static const char *kMonthFull[12] = {"January","February","March","April","May",
 static const char *kMonthUpper[12] = {"JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE","JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"};
 static const char *kWdayShort[7] = {"Mon","Tue","Wed","Thu","Fri","Sat","Sun"};
 
+static std::unordered_map<std::string, int> g_book_hash_map;
+static std::unordered_map<long long, int> g_book_id_map;
+
 static int find_book_idx_by_id_or_title(long long bid, const std::string &title, const std::string &fh = "") {
     if (!fh.empty()) {
-        for (int i = 0; i < static_cast<int>(all_books.size()); ++i) {
-            if (all_books[i].fast_hash == fh) return i;
-        }
+        auto it = g_book_hash_map.find(trim_lower(fh));
+        if (it != g_book_hash_map.end()) return it->second;
     }
     if (bid > 0) {
-        for (int i = 0; i < static_cast<int>(all_books.size()); ++i) {
-            if (all_books[i].id == bid) return i;
-        }
+        auto it = g_book_id_map.find(bid);
+        if (it != g_book_id_map.end()) return it->second;
     }
     std::string needle = trim_lower(title);
     if (needle.empty()) return -1;
@@ -238,28 +237,13 @@ static void free_all_covers() {
     clear_mini_covers();
 }
 
-struct DockItem {
-    std::string id;
-    std::string label;
-    std::string path;
-    ibitmap *icon = nullptr;
-    bool is_apps = false;
-};
-
-static std::vector<DockItem> dock_items;
-
-// Dock editing state (long-press on dock item)
-static int edit_dock_slot = -1;
-static bool show_replace_list = false;
 static long long ptr_down_ms = 0;
-static bool ptr_long_handled = false;
 
 static Rect r_hero_cover;
 static Rect r_hero_reload;
 static Rect r_quote_box;
-static Rect r_cat_prev, r_cat_next, r_more_btn;
+static Rect r_cat_prev, r_cat_next;
 static Rect r_cat_label_btn;
-static Rect r_dock[5];
 
 // Category Picker Popup state (tap "ALL BOOKS v" in Home header)
 struct CatEntry {
@@ -296,7 +280,6 @@ static Rect r_stats_btn;
 static Rect r_stats_back;
 static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
 static Rect r_coll_rows[8];
-static Rect r_coll_del[8];
 
 // Sync & Maintenance options popup state (tap Sync icon button on Home)
 static Rect r_books_badge;
@@ -309,7 +292,6 @@ static Rect r_sync_box, r_sync_opts[4];
 static Rect r_sync_primary, r_sync_cancel;
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
-static Rect r_app_slots[16];
 
 // Lightweight file signature for live DB auto-refresh
 struct DbSig {
@@ -375,10 +357,6 @@ static std::string upper_str(std::string s) {
     return s;
 }
 
-static void launch_external(const char *path) {
-    OpenBook(path, nullptr, 1);
-}
-
 #include "db_library.h"
 static ibitmap *ensure_book_cover(BookItem &b, int mode, int tw, int th) {
     // mode: 0 = shelf thumb, 1 = hero, 2 = gallery
@@ -440,7 +418,7 @@ static void update_category_books() {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
             return all_books[a].num_in_series < all_books[b].num_in_series;
         });
-    } else if (g_sort_mode == 1 || cat == "RECENTLY ADDED") {
+    } else if (g_sort_mode == 1 || (g_sort_mode == 0 && cat == "RECENTLY ADDED")) {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
             if (all_books[a].ts_added != all_books[b].ts_added) {
                 return all_books[a].ts_added > all_books[b].ts_added;
@@ -449,21 +427,20 @@ static void update_category_books() {
         });
     } else if (g_sort_mode == 2) {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
-            return trim_lower(clean_title(all_books[a].title)) < trim_lower(clean_title(all_books[b].title));
+            return all_books[a].title_sort_key < all_books[b].title_sort_key;
         });
     } else if (g_sort_mode == 3) {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
-            std::string aa = trim_lower(all_books[a].author);
-            std::string ba = trim_lower(all_books[b].author);
-            if (aa != ba) return aa < ba;
-            return trim_lower(clean_title(all_books[a].title)) < trim_lower(clean_title(all_books[b].title));
+            if (all_books[a].author_sort_key != all_books[b].author_sort_key) {
+                return all_books[a].author_sort_key < all_books[b].author_sort_key;
+            }
+            return all_books[a].title_sort_key < all_books[b].title_sort_key;
         });
     } else {
         std::sort(cat_book_indices.begin(), cat_book_indices.end(), [](int a, int b) {
             return all_books[a].opentime > all_books[b].opentime;
         });
     }
-    if (shelf_offset >= static_cast<int>(cat_book_indices.size())) shelf_offset = 0;
     if (g_search_query[0] != '\0') {
         std::string q = upper_str(g_search_query);
         std::vector<int> filtered;
@@ -476,7 +453,6 @@ static void update_category_books() {
             }
         }
         cat_book_indices.swap(filtered);
-        if (shelf_offset >= static_cast<int>(cat_book_indices.size())) shelf_offset = 0;
     }
 }
 
@@ -886,7 +862,6 @@ static void apply_quick_category(const std::string &key, const std::string &labe
         if (categories[ci] == g_active_cat_key) { cat_index = static_cast<int>(ci); break; }
     }
     gallery_page = 0;
-    shelf_offset = 0;
     update_category_books();
     draw_ui();
 }
@@ -956,7 +931,9 @@ static void refresh_if_db_changed() {
 
 static void resume_refresh_once() {
     if (!g_app_visible) return;
-    if (g_sync_state == 0 && check_db_changed()) {
+    if (g_sync_state == 0 && !show_coll_popup && !show_filter_menu &&
+        g_list_kind == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0 &&
+        check_db_changed()) {
         ShowHourglass();
         load_data();
         load_betterstats_year(g_stats_year);
@@ -1034,12 +1011,6 @@ static int main_handler(int type, int par1, int par2) {
             } else if (show_detail_view) {
                 show_detail_view = false;
                 draw_ui();
-            } else if (show_apps_view) {
-                show_apps_view = false;
-                draw_ui();
-            } else if (show_gallery_view) {
-                show_gallery_view = false;
-                draw_ui();
             } else if (g_page != 0) {
                 g_page = 0;
                 draw_ui();
@@ -1052,13 +1023,8 @@ static int main_handler(int type, int par1, int par2) {
                     --g_catlist_page;
                     draw_ui();
                 }
-            } else if (show_gallery_view) {
-                if (gallery_page > 0) {
-                    --gallery_page;
-                    draw_ui();
-                }
-            } else if (shelf_offset >= 5) {
-                shelf_offset -= 5;
+            } else if (g_page == 0 && gallery_page > 0) {
+                --gallery_page;
                 draw_ui();
             }
         } else if (par1 == KEY_NEXT || par1 == KEY_RIGHT) {
@@ -1069,15 +1035,12 @@ static int main_handler(int type, int par1, int par2) {
                     ++g_catlist_page;
                     draw_ui();
                 }
-            } else if (show_gallery_view) {
+            } else if (g_page == 0) {
                 int total_pages = std::max(1, (static_cast<int>(cat_book_indices.size()) + 11) / 12);
                 if (gallery_page + 1 < total_pages) {
                     ++gallery_page;
                     draw_ui();
                 }
-            } else if (shelf_offset + 5 < static_cast<int>(cat_book_indices.size())) {
-                shelf_offset += 5;
-                draw_ui();
             }
         }
         break;
@@ -1087,33 +1050,16 @@ static int main_handler(int type, int par1, int par2) {
         ptr_last_x = par1;
         ptr_last_y = par2;
         ptr_down_ms = now_ms();
-        ptr_long_handled = false;
         break;
     case EVT_POINTERMOVE:
         ptr_last_x = par1;
         ptr_last_y = par2;
         break;
     case EVT_POINTERLONG:
-        if (!show_gallery_view) {
-            for (int i = 0; i < static_cast<int>(dock_items.size()) && i < 5; ++i) {
-                if (r_dock[i].contains(par1, par2)) {
-                    edit_dock_slot = i;
-                    show_replace_list = false;
-                    ptr_long_handled = true;
-                    draw_ui();
-                    break;
-                }
-            }
-        }
         break;
     case EVT_POINTERUP:
-        if (ptr_long_handled) {
-            ptr_long_handled = false;
-            ptr_down_ms = 0;
-            break;
-        }
         // Horizontal swipe navigation between Home (0), Overview (1), Streak (2), Calendar (3), Year (4)
-        if (!show_gallery_view && !show_detail_view && !show_filter_menu && g_list_kind == 0 &&
+        if (!show_detail_view && !show_filter_menu && g_list_kind == 0 &&
             g_sync_state == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0) {
             int end_x = par1;
             int end_y = par2;
@@ -1146,7 +1092,7 @@ static int main_handler(int type, int par1, int par2) {
                 break;
             }
         }
-        if (!show_gallery_view && show_detail_view) {
+        if (show_detail_view) {
             // Vertical swipe or tap inside DESCRIPTION to scroll long synopses
             if (g_desc_max_scroll > 0) {
                 int end_y = (par2 == ptr_down_y && ptr_last_y != ptr_down_y) ? ptr_last_y : par2;
@@ -1255,29 +1201,10 @@ static int main_handler(int type, int par1, int par2) {
                 ptr_down_ms = 0;
                 break;
             }
-            for (int i = 0; i < static_cast<int>(dock_items.size()) && i < 5; ++i) {
-                if (r_dock[i].contains(par1, par2)) {
-                    bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
-                    ptr_down_ms = 0;
-                    if (is_long) {
-                        show_detail_view = false;
-                        edit_dock_slot = i;
-                        show_replace_list = false;
-                        draw_ui();
-                    } else if (dock_items[i].is_apps || dock_items[i].path.empty()) {
-                        show_detail_view = false;
-                        show_apps_view = true;
-                        draw_ui();
-                    } else {
-                        launch_external(dock_items[i].path.c_str());
-                    }
-                    return 0;
-                }
-            }
             ptr_down_ms = 0;
             break;
         }
-        if (!show_gallery_view && g_page != 0) {
+        if (g_page != 0) {
             // Handle Calendar / Year popup (swipe/scroll or close)
             if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
                 int end_x = (par1 == ptr_down_x && ptr_last_x != ptr_down_x) ? ptr_last_x : par1;
@@ -1302,26 +1229,6 @@ static int main_handler(int type, int par1, int par2) {
                 }
                 ptr_down_ms = 0;
                 break;
-            }
-            // Persistent bottom dock works on all pages
-            for (int i = 0; i < static_cast<int>(dock_items.size()) && i < 5; ++i) {
-                if (r_dock[i].contains(par1, par2)) {
-                    bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
-                    ptr_down_ms = 0;
-                    if (is_long) {
-                        g_page = 0;
-                        edit_dock_slot = i;
-                        show_replace_list = false;
-                        draw_ui();
-                    } else if (dock_items[i].is_apps || dock_items[i].path.empty()) {
-                        g_page = 0;
-                        show_apps_view = true;
-                        draw_ui();
-                    } else {
-                        launch_external(dock_items[i].path.c_str());
-                    }
-                    return 0;
-                }
             }
             if (r_stats_back.contains(par1, par2)) {
                 g_page = 0;
@@ -1362,44 +1269,6 @@ static int main_handler(int type, int par1, int par2) {
                 }
             }
             ptr_down_ms = 0;
-            break;
-        }
-        if (show_apps_view) {
-            if (r_view_close.contains(par1, par2)) {
-                show_apps_view = false;
-                draw_ui();
-            } else {
-                for (int i = 0; i < 15; ++i) {
-                    if (r_app_slots[i].contains(par1, par2)) {
-                        show_apps_view = false;
-                        break;
-                    }
-                }
-            }
-            break;
-        }
-        if (show_gallery_view) {
-            if (r_view_close.contains(par1, par2)) {
-                show_gallery_view = false;
-                draw_ui();
-            } else if (r_gal_prev.contains(par1, par2) && gallery_page > 0) {
-                --gallery_page;
-                draw_ui();
-            } else if (r_gal_next.contains(par1, par2)) {
-                int total_pages = std::max(1, (static_cast<int>(cat_book_indices.size()) + 11) / 12);
-                if (gallery_page + 1 < total_pages) {
-                    ++gallery_page;
-                    draw_ui();
-                }
-            } else {
-                int start = gallery_page * 12;
-                for (int i = 0; i < 12; ++i) {
-                    if (r_gal_slots[i].contains(par1, par2) && start + i < static_cast<int>(cat_book_indices.size())) {
-                        open_book_idx(cat_book_indices[start + i]);
-                        break;
-                    }
-                }
-            }
             break;
         }
         // Sync & Maintenance options popup taps
@@ -1525,7 +1394,6 @@ static int main_handler(int type, int par1, int par2) {
             } else if (g_search_query[0] != '\0' && r_fhub_search_clear.contains(par1, par2)) {
                 g_search_query[0] = '\0';
                 gallery_page = 0;
-                shelf_offset = 0;
                 update_category_books();
                 draw_ui();
             } else if (r_fhub_search.contains(par1, par2)) {
@@ -1537,7 +1405,6 @@ static int main_handler(int type, int par1, int par2) {
                                  }
                                  show_filter_menu = false;
                                  gallery_page = 0;
-                                 shelf_offset = 0;
                                  update_category_books();
                                  draw_ui();
                              });
@@ -1569,7 +1436,6 @@ static int main_handler(int type, int par1, int par2) {
                             if (g_sort_mode != i) {
                                 g_sort_mode = i;
                                 gallery_page = 0;
-                                shelf_offset = 0;
                                 update_category_books();
                                 redraw_fhub_sort_partial();
                             }
@@ -1620,7 +1486,6 @@ static int main_handler(int type, int par1, int par2) {
             if (g_search_query[0] != '\0') {
                 g_search_query[0] = '\0';
                 gallery_page = 0;
-                shelf_offset = 0;
                 update_category_books();
                 draw_ui();
             } else {
@@ -1631,7 +1496,6 @@ static int main_handler(int type, int par1, int par2) {
                                      g_search_query[sizeof(g_search_query) - 1] = '\0';
                                  }
                                  gallery_page = 0;
-                                 shelf_offset = 0;
                                  update_category_books();
                                  draw_ui();
                              });
@@ -1652,7 +1516,6 @@ static int main_handler(int type, int par1, int par2) {
                 g_active_cat_key = categories[cat_index];
                 g_active_cat_label = (cat_index < static_cast<int>(g_cat_main.size())) ? g_cat_main[cat_index].label : categories[cat_index];
                 gallery_page = 0;
-                shelf_offset = 0;
                 update_category_books();
                 draw_ui();
             }
@@ -1662,7 +1525,6 @@ static int main_handler(int type, int par1, int par2) {
                 g_active_cat_key = categories[cat_index];
                 g_active_cat_label = (cat_index < static_cast<int>(g_cat_main.size())) ? g_cat_main[cat_index].label : categories[cat_index];
                 gallery_page = 0;
-                shelf_offset = 0;
                 update_category_books();
                 draw_ui();
             }
@@ -1676,42 +1538,21 @@ static int main_handler(int type, int par1, int par2) {
                 draw_ui();
             }
         } else {
-            bool handled = false;
-            for (int i = 0; i < static_cast<int>(dock_items.size()) && i < 5; ++i) {
-                if (r_dock[i].contains(par1, par2)) {
-                    bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
-                    ptr_down_ms = 0;
-                    if (is_long) {
-                        edit_dock_slot = i;
-                        show_replace_list = false;
-                        draw_ui();
-                    } else if (dock_items[i].is_apps || dock_items[i].path.empty()) {
-                        show_apps_view = true;
-                        draw_ui();
-                    } else {
-                        launch_external(dock_items[i].path.c_str());
-                    }
-                    handled = true;
-                    break;
-                }
-            }
             bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
             ptr_down_ms = 0;
-            if (!handled) {
-                int start = gallery_page * 12;
-                for (int i = 0; i < 12; ++i) {
-                    if (r_gal_slots[i].contains(par1, par2) && start + i < static_cast<int>(cat_book_indices.size())) {
-                        selected_book_idx = cat_book_indices[start + i];
-                        if (is_long) {
-                            open_native_cover_menu(par1, par2);
-                        } else {
-                            g_desc_scroll_line = 0;
-                            show_detail_view = true;
-                            refresh_if_db_changed();
-                            draw_ui();
-                        }
-                        break;
+            int start = gallery_page * 12;
+            for (int i = 0; i < 12; ++i) {
+                if (r_gal_slots[i].contains(par1, par2) && start + i < static_cast<int>(cat_book_indices.size())) {
+                    selected_book_idx = cat_book_indices[start + i];
+                    if (is_long) {
+                        open_native_cover_menu(par1, par2);
+                    } else {
+                        g_desc_scroll_line = 0;
+                        show_detail_view = true;
+                        refresh_if_db_changed();
+                        draw_ui();
                     }
+                    break;
                 }
             }
         }
@@ -1728,6 +1569,8 @@ static int main_handler(int type, int par1, int par2) {
         ClearTimer(resume_refresh_once);
         free_all_covers();
         clear_mini_covers();
+        clear_icon_btn_cache();
+        clear_donut_ring_cache();
         close_app_fonts();
         break;
     }

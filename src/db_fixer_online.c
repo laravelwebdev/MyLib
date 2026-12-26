@@ -530,8 +530,8 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
     easy_setopt(curl, OPT_POSTFIELDS, post_body);
     easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
     easy_setopt(curl, OPT_WRITEDATA, &buf);
-    easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
-    easy_setopt(curl, OPT_TIMEOUT, 25L);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 15L);
+    easy_setopt(curl, OPT_TIMEOUT, 60L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
 
@@ -549,7 +549,11 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
 
 static char *fetch_upstash_hgetall(const char *url, const char *token)
 {
-    return upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
+    char *resp = upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
+    if (!resp) {
+        resp = upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
+    }
+    return resp;
 }
 
 /* ─── SQLite DB operations (mirrors PBDBFixer database.rs) ───────────────── */
@@ -1377,6 +1381,7 @@ static void sync_readstat_with_redis(const char *url, const char *token,
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
 
     int s_ok = 0, b_ok = 0;
+    char *s_cmd = NULL, *b_cmd = NULL;
     if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         const char *merge_sessions_sql =
             "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
@@ -1417,26 +1422,27 @@ static void sync_readstat_with_redis(const char *url, const char *token,
 
         s_ok = merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql);
         b_ok = merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql);
-        sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL);
+        /* Build push snapshots inside the same write transaction to prevent daemon interleaving. */
+        if (s_ok) {
+            push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:sessions",
+                "SELECT IFNULL(json_group_array(json_object("
+                "  'start_time',start_time,'end_time',end_time,"
+                "  'active_seconds',active_seconds,'pages_start',pages_start,"
+                "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;", &s_cmd);
+        }
+        if (b_ok) {
+            push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:books",
+                "SELECT IFNULL(json_group_array(json_object("
+                "  'title',title,'author',author,'cover',cover,"
+                "  'cpage',cpage,'npage',npage,'completed',completed,"
+                "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;", &b_cmd);
+        }
+        if (sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+            sqlite3_exec(sdb, "ROLLBACK", NULL, NULL, NULL);
+        }
     }
     free(s_resp);
     free(b_resp);
-
-    char *s_cmd = NULL, *b_cmd = NULL;
-    if (s_ok) {
-        push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:sessions",
-            "SELECT IFNULL(json_group_array(json_object("
-            "  'start_time',start_time,'end_time',end_time,"
-            "  'active_seconds',active_seconds,'pages_start',pages_start,"
-            "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;", &s_cmd);
-    }
-    if (b_ok) {
-        push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:books",
-            "SELECT IFNULL(json_group_array(json_object("
-            "  'title',title,'author',author,'cover',cover,"
-            "  'cpage',cpage,'npage',npage,'completed',completed,"
-            "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;", &b_cmd);
-    }
 
     sqlite3_close(sdb);
 

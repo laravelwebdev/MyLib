@@ -6,11 +6,39 @@
 #include <cstdlib>
 #include "inkview_api.h"
 
+struct DonutCacheEntry {
+    int r_outer = 0, r_inner = 0, pct = -1, bg_color = 0;
+    ibitmap *bmp = nullptr;
+};
+static DonutCacheEntry g_donut_cache[8];
+static int g_donut_cache_next = 0;
+
+static inline void clear_donut_ring_cache() {
+    for (int i = 0; i < 8; ++i) {
+        if (g_donut_cache[i].bmp) {
+            std::free(g_donut_cache[i].bmp);
+            g_donut_cache[i].bmp = nullptr;
+        }
+        g_donut_cache[i].pct = -1;
+    }
+    g_donut_cache_next = 0;
+}
+
 static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int pct, int bg_color) {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     int size = r_outer * 2 + 4;
     int half = size / 2;
+    for (int i = 0; i < 8; ++i) {
+        if (g_donut_cache[i].bmp &&
+            g_donut_cache[i].r_outer == r_outer &&
+            g_donut_cache[i].r_inner == r_inner &&
+            g_donut_cache[i].pct == pct &&
+            g_donut_cache[i].bg_color == bg_color) {
+            DrawBitmap(cx - half, cy - half, g_donut_cache[i].bmp);
+            return;
+        }
+    }
     size_t bytes = 8 + static_cast<size_t>(size) * static_cast<size_t>(size) + 16;
     ibitmap *bmp = static_cast<ibitmap *>(std::calloc(1, bytes));
     if (!bmp) return;
@@ -41,7 +69,10 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
         }
     }
     DrawBitmap(cx - half, cy - half, bmp);
-    std::free(bmp);
+    DonutCacheEntry &slot = g_donut_cache[g_donut_cache_next];
+    g_donut_cache_next = (g_donut_cache_next + 1) % 8;
+    if (slot.bmp) std::free(slot.bmp);
+    slot = {r_outer, r_inner, pct, bg_color, bmp};
 }
 
 static inline void fill_round_rect(int x, int y, int w, int h, int r, int color) {
@@ -163,10 +194,38 @@ static inline double sdf_triangle(double px, double py,
     return !(has_neg && has_pos) ? -1.0 : 1.0;
 }
 
+struct IconBtnCacheEntry {
+    int r = 0, kind = -1;
+    bool inverted = false;
+    ibitmap *bmp = nullptr;
+};
+static IconBtnCacheEntry g_icon_btn_cache[16];
+static int g_icon_btn_cache_next = 0;
+
+static inline void clear_icon_btn_cache() {
+    for (int i = 0; i < 16; ++i) {
+        if (g_icon_btn_cache[i].bmp) {
+            std::free(g_icon_btn_cache[i].bmp);
+            g_icon_btn_cache[i].bmp = nullptr;
+        }
+        g_icon_btn_cache[i].kind = -1;
+    }
+    g_icon_btn_cache_next = 0;
+}
+
 static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool inverted) {
-    // 4x4 supersampled 8-bit grayscale icon button for magazine-sharp E-Ink rendering
+    // 4x4 supersampled 8-bit grayscale icon button (cached to avoid recomputing SDFs per frame)
     int size = r * 2 + 4;
     int half = size / 2;
+    for (int i = 0; i < 16; ++i) {
+        if (g_icon_btn_cache[i].bmp &&
+            g_icon_btn_cache[i].r == r &&
+            g_icon_btn_cache[i].kind == kind &&
+            g_icon_btn_cache[i].inverted == inverted) {
+            DrawBitmap(cx - half, cy - half, g_icon_btn_cache[i].bmp);
+            return;
+        }
+    }
     size_t bytes = 8 + static_cast<size_t>(size) * static_cast<size_t>(size) + 16;
     ibitmap *bmp = static_cast<ibitmap *>(std::calloc(1, bytes));
     if (!bmp) return;
@@ -280,7 +339,10 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
         }
     }
     DrawBitmap(cx - half, cy - half, bmp);
-    std::free(bmp);
+    IconBtnCacheEntry &slot = g_icon_btn_cache[g_icon_btn_cache_next];
+    g_icon_btn_cache_next = (g_icon_btn_cache_next + 1) % 16;
+    if (slot.bmp) std::free(slot.bmp);
+    slot = {r, kind, inverted, bmp};
 }
 
 static inline void draw_reload_badge(int cx, int cy, int r) {
