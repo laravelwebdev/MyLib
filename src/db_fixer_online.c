@@ -1424,7 +1424,8 @@ static int restore_progress_from_readstat(sqlite3 *db)
             "  completed_ts = MAX(IFNULL(books_settings.completed_ts,0), excluded.completed_ts),"
             "  position_ts = excluded.position_ts"
             " WHERE (IFNULL(books_settings.position_ts,0) = 0 AND IFNULL(books_settings.cpage,0) = 0 AND IFNULL(books_settings.completed,0) = 0)"
-            "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
+            "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)"
+            "    OR excluded.completed_ts > IFNULL(books_settings.completed_ts,0)";
         if (sqlite3_prepare_v2(db, up_sql, -1, &up, NULL) == SQLITE_OK && up) {
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 const char *fh = (const char *)sqlite3_column_text(sel, 6);
