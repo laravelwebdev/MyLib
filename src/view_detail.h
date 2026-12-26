@@ -129,22 +129,33 @@ static void draw_collection_popup(int W, int dock_y) {
 }
 
 static void draw_open_choice_popup(int W, int dock_y) {
-    int pw = std::min(W - 180, 560);
-    int row_h = 88;
-    int ph = row_h * 2;
+    int pw = std::min(W - 140, 680);
+    int ph = 264;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_open_box = {px, py, pw, ph};
-    r_open_cloud = {px, py, pw, row_h};
-    r_open_gdrive = {px, py + row_h, pw, row_h};
 
     draw_modal_frame(px, py, pw, ph);
-    DrawLine(px + 32, py + row_h, px + pw - 32, py + row_h, LGRAY);
     SetFont(f_med, BLACK);
-    DrawTextRect(r_open_cloud.x, r_open_cloud.y, r_open_cloud.w, r_open_cloud.h,
-                 "Download from Cloud", ALIGN_CENTER | VALIGN_MIDDLE);
-    DrawTextRect(r_open_gdrive.x, r_open_gdrive.y, r_open_gdrive.w, r_open_gdrive.h,
-                 "Download from GDrive", ALIGN_CENTER | VALIGN_MIDDLE);
+    DrawTextRect(px + 38, py + 20, pw - 76, 46, "DOWNLOAD BOOK", ALIGN_LEFT | VALIGN_MIDDLE);
+    DrawLine(px + 38, py + 78, px + pw - 38, py + 78, LGRAY);
+
+    SetFont(f_small, DGRAY);
+    DrawTextRect(px + 38, py + 98, pw - 76, 68,
+                 "File is not on this device.\nDownload from Google Drive?", ALIGN_LEFT | VALIGN_MIDDLE);
+
+    int bw = 170, bh = 56, by = py + ph - 78;
+    r_open_cloud = {px + pw - 38 - bw * 2 - 18, by, bw, bh}; // Cancel
+    r_open_gdrive = {px + pw - 38 - bw, by, bw, bh};          // Download
+
+    FillArea(r_open_cloud.x, by, bw, bh, WHITE);
+    DrawRect(r_open_cloud.x, by, bw, bh, LGRAY);
+    SetFont(f_small, BLACK);
+    DrawTextRect(r_open_cloud.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
+
+    FillArea(r_open_gdrive.x, by, bw, bh, BLACK);
+    SetFont(f_small, WHITE);
+    DrawTextRect(r_open_gdrive.x, by, bw, bh, "Download", ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
 static void draw_book_dl_popup(int W, int dock_y) {
@@ -195,8 +206,21 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     draw_chevron_left(64, 46, 12, BLACK);
     SetFont(f_med, BLACK);
     DrawTextRect(88, 16, 160, 60, "Back", ALIGN_LEFT | VALIGN_MIDDLE);
+    bool local_file = false;
+    if (idx >= 0 && idx < static_cast<int>(all_books.size())) {
+        const BookItem &hb = all_books[idx];
+        if (hb.is_local && !hb.full_path.empty()) {
+            std::string cp = hb.full_path;
+            size_t p = 0;
+            while ((p = cp.find("//", p)) != std::string::npos) cp.erase(p, 1);
+            struct stat st{};
+            local_file = (stat(cp.c_str(), &st) == 0);
+        }
+    }
     SetFont(f_tiny, MGRAY);
-    DrawTextRect(W - 340, 22, 284, 48, "Tap cover to read", ALIGN_RIGHT | VALIGN_MIDDLE);
+    DrawTextRect(W - 380, 22, 324, 48,
+                 local_file ? "Tap cover to read" : "Tap cover to download",
+                 ALIGN_RIGHT | VALIGN_MIDDLE);
     DrawLine(mx, 90, W - mx, 90, LGRAY);
 
     // Upper section: Big Hero Cover (left, pure cover without button overlay) + Reading Overview Card (right)

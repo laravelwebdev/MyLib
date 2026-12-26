@@ -686,24 +686,6 @@ static void on_gdrive_progress(int pct, const char *step) {
     }
 }
 
-static void launch_cloud_download(const BookItem &b) {
-    if (!b.is_cloud) return;
-    void *lib = dlopen("/ebrmain/lib/libcommon_utilities.so", RTLD_LAZY);
-    if (lib) {
-        using InstanceFn = void *(*)();
-        using DownloadFn = int (*)(void *, long long);
-        auto inst_fn = reinterpret_cast<InstanceFn>(
-            dlsym(lib, "_ZN10pocketbook9utilities25DynamicLoadServiceWrapper8InstanceEv"));
-        auto dl_fn = reinterpret_cast<DownloadFn>(
-            dlsym(lib, "_ZN10pocketbook9utilities25DynamicLoadServiceWrapper26PBCloudDownloadAndOpenBookEx"));
-        if (inst_fn && dl_fn) {
-            void *inst = inst_fn();
-            if (inst) dl_fn(inst, b.id);
-        }
-        dlclose(lib);
-    }
-}
-
 static void open_book_idx(int idx) {
     if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
     const BookItem &b = all_books[idx];
@@ -1016,7 +998,6 @@ static int main_handler(int type, int par1, int par2) {
                     BookItem &bk = all_books[selected_book_idx];
                     if (r_open_cloud.contains(par1, par2)) {
                         draw_ui();
-                        launch_cloud_download(bk);
                     } else if (r_open_gdrive.contains(par1, par2)) {
                         if (!require_network()) {
                             draw_ui();
