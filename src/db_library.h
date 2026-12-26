@@ -194,9 +194,9 @@ static void load_data() {
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
         // Exact better-stats pace & session totals (exclude recovered=1 estimates if column exists)
         const char *sql_sess =
-            "SELECT book_id, IFNULL(SUM(active_seconds),0), "
+            "SELECT fast_hash, IFNULL(SUM(active_seconds),0), "
             "IFNULL(SUM(CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END),0) "
-            "FROM sessions GROUP BY book_id";
+            "FROM sessions GROUP BY fast_hash";
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(bsdb, sql_sess, -1, &stmt, nullptr) == 0 && stmt) {
             long long sess_pages = 0;
@@ -242,7 +242,7 @@ static void load_data() {
         const char *sql_ppm =
             "SELECT IFNULL(SUM(CASE WHEN s.pages_end > s.pages_start THEN s.pages_end - s.pages_start ELSE 0 END),0), "
             "IFNULL(SUM(s.active_seconds)/60.0,0) "
-            "FROM sessions s JOIN books b ON b.book_id=s.book_id "
+            "FROM sessions s JOIN books b ON b.fast_hash=s.fast_hash "
             "WHERE s.pages_start IS NOT NULL AND s.pages_end IS NOT NULL "
             "AND b.npage > 0 AND s.active_seconds > 0 AND s.recovered = 0";
         if (sqlite3_prepare_v2(bsdb, sql_ppm, -1, &stmt, nullptr) == 0 && stmt) {
@@ -376,7 +376,7 @@ static void load_betterstats_year(int year) {
         }
         // Finished books saved in readstat.db
         const char *fsql =
-            "SELECT date(completed_ts,'unixepoch','localtime'), IFNULL(title,'?'), IFNULL(book_id,0), IFNULL(cover,'') "
+            "SELECT date(completed_ts,'unixepoch','localtime'), IFNULL(title,'?'), 0, IFNULL(cover,'') "
             "FROM books WHERE completed=1 AND completed_ts>0 ORDER BY completed_ts";
         if (sqlite3_prepare_v2(bsdb, fsql, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -475,10 +475,10 @@ static void load_betterstats_month(int year, int month) {
         char sql[512];
         std::snprintf(sql, sizeof(sql),
                       "SELECT CAST(strftime('%%d',s.end_time,'unixepoch','localtime') AS INTEGER), "
-                      "MIN(IFNULL(b.title,'?')), SUM(s.active_seconds), MAX(IFNULL(s.book_id,0)), MAX(IFNULL(b.cover,'')) "
-                      "FROM sessions s LEFT JOIN books b ON b.book_id=s.book_id "
+                      "MIN(IFNULL(b.title,'?')), SUM(s.active_seconds), 0, MAX(IFNULL(b.cover,'')) "
+                      "FROM sessions s LEFT JOIN books b ON b.fast_hash=s.fast_hash "
                       "WHERE strftime('%%Y-%%m',s.end_time,'unixepoch','localtime')='%04d-%02d' "
-                      "GROUP BY 1, lower(trim(IFNULL(b.title,'?'))) "
+                      "GROUP BY 1, s.fast_hash "
                       "HAVING SUM(s.active_seconds)>=60 ORDER BY 1, 3 DESC",
                       year, month);
         sqlite3_stmt *stmt = nullptr;

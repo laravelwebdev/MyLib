@@ -1266,7 +1266,6 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         "CREATE TABLE IF NOT EXISTS sessions ("
         "  fast_hash TEXT NOT NULL,"
         "  start_time INTEGER NOT NULL,"
-        "  book_id INTEGER,"
         "  end_time INTEGER NOT NULL,"
         "  active_seconds INTEGER NOT NULL DEFAULT 0,"
         "  pages_start INTEGER,"
@@ -1275,23 +1274,20 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         "  PRIMARY KEY (fast_hash, start_time));"
         "CREATE TABLE IF NOT EXISTS books ("
         "  fast_hash TEXT PRIMARY KEY,"
-        "  book_id INTEGER,"
         "  title TEXT, author TEXT, cover TEXT,"
         "  cpage INTEGER, npage INTEGER, completed INTEGER,"
         "  completed_ts INTEGER NOT NULL DEFAULT 0,"
         "  last_seen INTEGER);";
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
-    sqlite3_exec(sdb, "ALTER TABLE sessions ADD COLUMN fast_hash TEXT;", NULL, NULL, NULL);
-    sqlite3_exec(sdb, "ALTER TABLE books ADD COLUMN fast_hash TEXT;", NULL, NULL, NULL);
 
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
     char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
 
     if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         const char *merge_sessions_sql =
-            "INSERT INTO sessions(fast_hash, start_time, book_id, end_time, active_seconds, pages_start, pages_end, recovered) "
+            "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
             "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), json_extract(value,'$.start_time'), "
-            "  json_extract(value,'$.book_id'), json_extract(value,'$.end_time'), "
+            "  json_extract(value,'$.end_time'), "
             "  IFNULL(json_extract(value,'$.active_seconds'),0), "
             "  json_extract(value,'$.pages_start'), json_extract(value,'$.pages_end'), "
             "  IFNULL(json_extract(value,'$.recovered'),0) "
@@ -1299,7 +1295,6 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "WHERE length(TRIM(IFNULL(json_extract(value,'$.fast_hash'),''))) = 32 "
             "  AND json_extract(value,'$.start_time') IS NOT NULL "
             "ON CONFLICT(fast_hash, start_time) DO UPDATE SET "
-            "  book_id = COALESCE(sessions.book_id, excluded.book_id), "
             "  end_time = MAX(sessions.end_time, excluded.end_time), "
             "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds), "
             "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start), "
@@ -1307,8 +1302,8 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "  recovered = MIN(sessions.recovered, excluded.recovered);";
 
         const char *merge_books_sql =
-            "INSERT INTO books(fast_hash, book_id, title, author, cover, cpage, npage, completed, completed_ts, last_seen) "
-            "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), json_extract(value,'$.book_id'), "
+            "INSERT INTO books(fast_hash, title, author, cover, cpage, npage, completed, completed_ts, last_seen) "
+            "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), "
             "  json_extract(value,'$.title'), json_extract(value,'$.author'), "
             "  json_extract(value,'$.cover'), json_extract(value,'$.cpage'), json_extract(value,'$.npage'), "
             "  IFNULL(json_extract(value,'$.completed'),0), "
@@ -1317,7 +1312,6 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "FROM json_each(?1) "
             "WHERE length(TRIM(IFNULL(json_extract(value,'$.fast_hash'),''))) = 32 "
             "ON CONFLICT(fast_hash) DO UPDATE SET "
-            "  book_id = COALESCE(books.book_id, excluded.book_id), "
             "  title = CASE WHEN length(IFNULL(excluded.title,'')) > 0 THEN excluded.title ELSE books.title END, "
             "  author = CASE WHEN length(IFNULL(excluded.author,'')) > 0 THEN excluded.author ELSE books.author END, "
             "  cover = CASE WHEN length(IFNULL(excluded.cover,'')) > 0 THEN excluded.cover ELSE books.cover END, "
@@ -1336,12 +1330,12 @@ static void sync_readstat_with_redis(const char *url, const char *token,
 
     push_readstat_table_to_redis(sdb, url, token, "mylib:readstat:sessions",
         "SELECT IFNULL(json_group_array(json_object("
-        "  'book_id',book_id,'start_time',start_time,'end_time',end_time,"
+        "  'start_time',start_time,'end_time',end_time,"
         "  'active_seconds',active_seconds,'pages_start',pages_start,"
         "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;");
     push_readstat_table_to_redis(sdb, url, token, "mylib:readstat:books",
         "SELECT IFNULL(json_group_array(json_object("
-        "  'book_id',book_id,'title',title,'author',author,'cover',cover,"
+        "  'title',title,'author',author,'cover',cover,"
         "  'cpage',cpage,'npage',npage,'completed',completed,"
         "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;");
 
@@ -1407,7 +1401,7 @@ static int restore_progress_from_readstat(sqlite3 *db)
     }
     sqlite3_stmt *sel = NULL;
     const char *sel_sql =
-        "SELECT book_id, IFNULL(cpage,0), IFNULL(npage,0),"
+        "SELECT 0, IFNULL(cpage,0), IFNULL(npage,0),"
         " IFNULL(completed,0), IFNULL(completed_ts,0), IFNULL(last_seen,0),"
         " IFNULL(fast_hash,''), IFNULL(cover,'')"
         " FROM books WHERE IFNULL(cpage,0) > 0 OR IFNULL(completed,0) = 1";

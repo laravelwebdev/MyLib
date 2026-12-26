@@ -62,7 +62,6 @@ static const char *SCHEMA =
     "CREATE TABLE IF NOT EXISTS sessions ("
     "  fast_hash TEXT NOT NULL,"
     "  start_time INTEGER NOT NULL,"
-    "  book_id INTEGER,"
     "  end_time INTEGER NOT NULL,"
     "  active_seconds INTEGER NOT NULL DEFAULT 0,"
     "  pages_start INTEGER,"
@@ -71,7 +70,6 @@ static const char *SCHEMA =
     "  PRIMARY KEY (fast_hash, start_time));"
     "CREATE TABLE IF NOT EXISTS books ("
     "  fast_hash TEXT PRIMARY KEY,"
-    "  book_id INTEGER,"
     "  title TEXT, author TEXT, cover TEXT,"
     "  cpage INTEGER, npage INTEGER, completed INTEGER,"
     "  completed_ts INTEGER NOT NULL DEFAULT 0,"
@@ -79,7 +77,6 @@ static const char *SCHEMA =
     "CREATE TABLE IF NOT EXISTS sessions_archived ("
     "  fast_hash TEXT NOT NULL,"
     "  start_time INTEGER NOT NULL,"
-    "  book_id INTEGER,"
     "  end_time INTEGER NOT NULL,"
     "  active_seconds INTEGER NOT NULL DEFAULT 0,"
     "  pages_start INTEGER,"
@@ -242,11 +239,10 @@ static void upsert_book(tracker *t, const pb_state *s)
     if (!s->fast_hash[0])
         return;
     const char *sql =
-        "INSERT INTO books(book_id, title, author, cover, cpage, npage,"
+        "INSERT INTO books(title, author, cover, cpage, npage,"
         "                  completed, completed_ts, last_seen, fast_hash)"
-        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, lower(?10))"
+        " VALUES(?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, lower(?10))"
         " ON CONFLICT(fast_hash) DO UPDATE SET"
-        "  book_id = excluded.book_id,"
         "  title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE books.title END,"
         "  author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE books.author END,"
         "  cover = CASE WHEN length(excluded.cover) > 0 THEN excluded.cover ELSE books.cover END,"
