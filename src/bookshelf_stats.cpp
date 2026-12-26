@@ -791,6 +791,18 @@ static void refresh_if_db_changed() {
     }
 }
 
+static void resume_refresh_once() {
+    if (!g_app_visible) return;
+    if (g_sync_state == 0 && !show_cat_picker && check_db_changed()) {
+        load_data();
+        load_betterstats_year(g_stats_year);
+        load_betterstats_month(g_cal_year, g_cal_month);
+        update_category_books();
+        use_soft_update = true;
+        draw_ui();
+    }
+}
+
 static int main_handler(int type, int par1, int par2) {
     switch (type) {
     case EVT_INIT: {
@@ -832,6 +844,7 @@ static int main_handler(int type, int par1, int par2) {
         g_app_visible = true;
         refresh_if_db_changed();
         draw_ui();
+        SetHardTimer("resume_refresh", resume_refresh_once, 3000);
         dbg_log("EVT_SHOW draw_ui done");
         break;
     case EVT_REPAINT:
@@ -1600,12 +1613,14 @@ static int main_handler(int type, int par1, int par2) {
         break;
     case EVT_HIDE:
         g_app_visible = false;
+        ClearTimer(resume_refresh_once);
         free_all_covers();
         clear_mini_covers();
         CloseApp();
         break;
     case EVT_EXIT:
         g_app_visible = false;
+        ClearTimer(resume_refresh_once);
         free_all_covers();
         clear_mini_covers();
         if (f_hdr) { CloseFont(f_hdr); f_hdr = nullptr; }
