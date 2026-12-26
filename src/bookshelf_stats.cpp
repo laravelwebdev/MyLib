@@ -299,6 +299,8 @@ static Rect r_cover_dl_ok;
 static char g_coll_input[128] = "";
 static char g_search_query[128] = "";
 static Rect r_search_btn;
+static Rect r_stats_btn;
+static Rect r_stats_back;
 static Rect r_menu_box, r_menu_fav, r_menu_coll, r_menu_dl_cover;
 static Rect r_coll_box, r_coll_close, r_coll_input_box, r_coll_add_btn;
 static Rect r_coll_rows[8];
@@ -1254,6 +1256,12 @@ static int main_handler(int type, int par1, int par2) {
                     return 0;
                 }
             }
+            if (r_stats_back.contains(par1, par2)) {
+                g_page = 0;
+                draw_ui();
+                ptr_down_ms = 0;
+                break;
+            }
             if (g_page == 3) {
                 if (r_cal_prev.contains(par1, par2)) {
                     if (--g_cal_month < 1) { g_cal_month = 12; --g_cal_year; }
@@ -1534,6 +1542,10 @@ static int main_handler(int type, int par1, int par2) {
                                  draw_ui();
                              });
             }
+        } else if (r_stats_btn.contains(par1, par2)) {
+            g_page = 1;
+            refresh_if_db_changed();
+            draw_ui();
         } else if (r_books_badge.contains(par1, par2)) {
             g_sync_state = 1;
             draw_ui();

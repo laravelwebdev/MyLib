@@ -92,7 +92,9 @@ static void draw_streak_page(int W, int dock_y) {
     int cw = W - mx * 2;
     int y = 40;
 
-    // Editorial header: STREAK   2026
+    // Editorial header: < STREAK   2026
+    r_stats_back = {0, 12, 110, 88};
+    draw_chevron_left(28, y + 26, 10, MGRAY);
     char ybuf[16];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_year_stats.year);
     SetFont(f_hdr, BLACK);
@@ -218,6 +220,7 @@ static void draw_streak_page(int W, int dock_y) {
 }
 
 static void draw_calendar_page(int W, int dock_y) {
+    r_stats_back = {0, 0, 0, 0};
     int mx = 40;
     int hy = 28;
     r_cal_prev = {mx, hy, 100, 72};
@@ -321,8 +324,10 @@ static void draw_calendar_page(int W, int dock_y) {
 }
 
 static void draw_year_page(int W, int dock_y) {
+    r_stats_back = {0, 12, 110, 88};
     int mx = 56;
     int hy = 34;
+    draw_chevron_left(28, hy + 26, 10, MGRAY);
     char ybuf[16], badge[48];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_year_books.year);
     std::snprintf(badge, sizeof(badge), "%d book%s finished",
@@ -403,7 +408,9 @@ static void draw_overview_page(int W, int dock_y) {
     int cw = W - mx * 2;
     int y = 40;
 
-    // Editorial Header: OVERVIEW   2026
+    // Editorial Header: < OVERVIEW   2026
+    r_stats_back = {0, 12, 110, 88};
+    draw_chevron_left(28, y + 26, 10, MGRAY);
     char ybuf[16];
     std::snprintf(ybuf, sizeof(ybuf), "%d", g_stats_year);
     SetFont(f_hdr, BLACK);

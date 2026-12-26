@@ -142,31 +142,134 @@ static inline bool require_network() {
     return true;
 }
 
-static inline void draw_reload_badge(int cx, int cy, int r) {
-    DrawCircle(cx, cy, r, BLACK);
-    DrawCircle(cx, cy, r - 2, WHITE);
-    int ir = r - 7;
-    if (ir < 4) ir = 4;
+static inline double sdf_segment(double px, double py, double ax, double ay, double bx, double by) {
+    double pax = px - ax, pay = py - ay;
+    double bax = bx - ax, bay = by - ay;
+    double denom = bax * bax + bay * bay;
+    double h = (denom > 1e-9) ? (pax * bax + pay * bay) / denom : 0.0;
+    if (h < 0.0) h = 0.0;
+    if (h > 1.0) h = 1.0;
+    double dx = pax - bax * h, dy = pay - bay * h;
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+static inline double sdf_triangle(double px, double py,
+                                  double ax, double ay, double bx, double by, double cx, double cy) {
+    double d0 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+    double d1 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+    double d2 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+    bool has_neg = (d0 < 0) || (d1 < 0) || (d2 < 0);
+    bool has_pos = (d0 > 0) || (d1 > 0) || (d2 > 0);
+    return !(has_neg && has_pos) ? -1.0 : 1.0;
+}
+
+static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool inverted) {
+    // 4x4 supersampled 8-bit grayscale icon button for magazine-sharp E-Ink rendering
+    int size = r * 2 + 4;
+    int half = size / 2;
+    size_t bytes = 8 + static_cast<size_t>(size) * static_cast<size_t>(size) + 16;
+    ibitmap *bmp = static_cast<ibitmap *>(std::calloc(1, bytes));
+    if (!bmp) return;
+    bmp->width = static_cast<unsigned short>(size);
+    bmp->height = static_cast<unsigned short>(size);
+    bmp->depth = 8;
+    bmp->scanline = static_cast<unsigned short>(size);
+
     const double pi = 3.14159265358979323846;
-    const int steps = 18;
-    int px = 0, py = 0;
-    for (int i = 0; i <= steps; ++i) {
-        double ang = (-40.0 + (290.0 * i) / steps) * pi / 180.0;
-        int x = cx + static_cast<int>(std::lround(std::cos(ang) * ir));
-        int y = cy + static_cast<int>(std::lround(std::sin(ang) * ir));
-        if (i > 0) {
-            DrawLine(px, py, x, y, BLACK);
-            DrawLine(px + 1, py, x + 1, y, BLACK);
+    const double stroke_w = (r >= 24) ? 2.2 : 1.8;
+    const double inv_r = 1.0 / static_cast<double>(r);
+
+    // Precompute dual-arc sync arrowheads (kind == 2)
+    auto arc_hit = [pi](double u, double v) -> bool {
+        double rad = std::sqrt(u * u + v * v);
+        double ang = std::atan2(v, u) * 180.0 / pi; // -180..180, 0=right, 90=down
+        const double ar = 0.37, half_t = 0.056;
+        bool on_top = (std::fabs(rad - ar) <= half_t) && (ang >= -158.0 && ang <= -28.0);
+        bool on_bot = (std::fabs(rad - ar) <= half_t) && (ang >= 22.0 && ang <= 152.0);
+        if (on_top || on_bot) return true;
+        // Top arrowhead at -24 deg pointing clockwise
+        double a1 = -24.0 * pi / 180.0;
+        double tx1 = std::cos(a1) * ar, ty1 = std::sin(a1) * ar;
+        double dx1 = -std::sin(a1), dy1 = std::cos(a1); // CW tangent
+        double nx1 = std::cos(a1), ny1 = std::sin(a1);  // outward normal
+        if (sdf_triangle(u, v,
+                         tx1 + dx1 * 0.16, ty1 + dy1 * 0.16,
+                         tx1 - dx1 * 0.08 + nx1 * 0.17, ty1 - dy1 * 0.08 + ny1 * 0.17,
+                         tx1 - dx1 * 0.08 - nx1 * 0.17, ty1 - dy1 * 0.08 - ny1 * 0.17) < 0.0)
+            return true;
+        // Bottom arrowhead at +156 deg pointing clockwise
+        double a2 = 156.0 * pi / 180.0;
+        double tx2 = std::cos(a2) * ar, ty2 = std::sin(a2) * ar;
+        double dx2 = -std::sin(a2), dy2 = std::cos(a2);
+        double nx2 = std::cos(a2), ny2 = std::sin(a2);
+        if (sdf_triangle(u, v,
+                         tx2 + dx2 * 0.16, ty2 + dy2 * 0.16,
+                         tx2 - dx2 * 0.08 + nx2 * 0.17, ty2 - dy2 * 0.08 + ny2 * 0.17,
+                         tx2 - dx2 * 0.08 - nx2 * 0.17, ty2 - dy2 * 0.08 - ny2 * 0.17) < 0.0)
+            return true;
+        return false;
+    };
+
+    for (int py = 0; py < size; ++py) {
+        unsigned char *row = bmp->data + py * size;
+        for (int px = 0; px < size; ++px) {
+            int ink_sum = 0;
+            for (int sy = 0; sy < 4; ++sy) {
+                double dy = (static_cast<double>(py - half) + (sy + 0.5) * 0.25);
+                double v = dy * inv_r;
+                for (int sx = 0; sx < 4; ++sx) {
+                    double dx = (static_cast<double>(px - half) + (sx + 0.5) * 0.25);
+                    double u = dx * inv_r;
+                    double d = std::sqrt(dx * dx + dy * dy);
+                    if (d > static_cast<double>(r)) {
+                        ink_sum += 0; // outside circle = pure white background
+                        continue;
+                    }
+                    bool on_icon = false;
+                    if (kind == 0) {
+                        if (inverted) {
+                            // Clear "X" icon when search is active
+                            on_icon = (sdf_segment(u, v, -0.26, -0.26, 0.26, 0.26) <= 0.068) ||
+                                      (sdf_segment(u, v, -0.26, 0.26, 0.26, -0.26) <= 0.068);
+                        } else {
+                            // Classic magnifying glass
+                            double ld = std::sqrt((u + 0.09) * (u + 0.09) + (v + 0.09) * (v + 0.09));
+                            bool lens = (std::fabs(ld - 0.29) <= 0.056);
+                            bool handle = (sdf_segment(u, v, 0.13, 0.13, 0.40, 0.40) <= 0.064);
+                            on_icon = lens || handle;
+                        }
+                    } else if (kind == 1) {
+                        // Crisp 3-bar stats icon (short-tall-medium)
+                        bool b1 = (u >= -0.35 && u <= -0.18 && v >= -0.02 && v <= 0.34);
+                        bool b2 = (u >= -0.085 && u <= 0.085 && v >= -0.34 && v <= 0.34);
+                        bool b3 = (u >= 0.18 && u <= 0.35 && v >= -0.16 && v <= 0.34);
+                        on_icon = b1 || b2 || b3;
+                    } else if (kind == 2) {
+                        on_icon = arc_hit(u, v);
+                    }
+
+                    bool is_black = false;
+                    if (inverted) {
+                        is_black = !on_icon;
+                    } else {
+                        bool on_ring = (d >= static_cast<double>(r) - stroke_w);
+                        is_black = on_ring || on_icon;
+                    }
+                    if (is_black) ink_sum += 255;
+                }
+            }
+            int shade = 255 - (ink_sum / 16);
+            if (shade < 0) shade = 0;
+            if (shade > 255) shade = 255;
+            row[px] = static_cast<unsigned char>(shade);
         }
-        px = x;
-        py = y;
     }
-    /* Arrow head at end of arc */
-    double end_a = -40.0 * pi / 180.0;
-    int ax = cx + static_cast<int>(std::lround(std::cos(end_a) * ir));
-    int ay = cy + static_cast<int>(std::lround(std::sin(end_a) * ir));
-    DrawLine(ax, ay, ax - 6, ay - 2, BLACK);
-    DrawLine(ax, ay, ax - 1, ay - 7, BLACK);
+    DrawBitmap(cx - half, cy - half, bmp);
+    std::free(bmp);
+}
+
+static inline void draw_reload_badge(int cx, int cy, int r) {
+    draw_circle_icon_btn(cx, cy, r, 2, false);
 }
 
 #endif /* MYLIB_UI_PRIMITIVES_H */

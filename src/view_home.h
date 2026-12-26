@@ -119,51 +119,65 @@ static void draw_ui() {
         return;
     }
 
-    // NEW HOME (g_page == 0): 4x3 Book Grid with category switcher, pagination & persistent dock
+    // NEW HOME (g_page == 0): 4x3 Book Grid with category switcher & 3 circular icon buttons
     int mx = 56;
-    int hdr_y = 22;
-    int count_w = 180;
-    int count_x = W - mx - count_w;
-    int search_w = 132;
-    int search_x = count_x - 14 - search_w;
-    r_search_btn = {search_x, hdr_y, search_w, 56};
-    r_cat_prev = {mx - 12, hdr_y, 56, 56};
-    r_cat_next = {search_x - 68, hdr_y, 56, 56};
+    int hdr_y = 18;
+    int btn_r = 28;
+    int btn_gap = 20;
+    int btn_cy = hdr_y + 32;
+    int sync_cx = W - mx - btn_r;
+    int stats_cx = sync_cx - btn_r * 2 - btn_gap;
+    int search_cx = stats_cx - btn_r * 2 - btn_gap;
+    int hit_pad = 8;
+
+    r_books_badge = {sync_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
+    r_stats_btn   = {stats_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
+    r_search_btn  = {search_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_more_btn = {0, 0, 0, 0};
 
     bool has_search = (g_search_query[0] != '\0');
-    fill_round_rect(search_x, hdr_y + 4, search_w, 48, 8, has_search ? BLACK : BG_CARD);
-    DrawRect(search_x, hdr_y + 4, search_w, 48, has_search ? BLACK : MGRAY);
-    SetFont(f_tiny, has_search ? WHITE : DGRAY);
-    DrawTextRect(search_x, hdr_y + 4, search_w, 48, has_search ? "Clear" : "Search", ALIGN_CENTER | VALIGN_MIDDLE);
+    draw_circle_icon_btn(search_cx, btn_cy, btn_r, 0, has_search);
+    draw_circle_icon_btn(stats_cx, btn_cy, btn_r, 1, false);
+    draw_circle_icon_btn(sync_cx, btn_cy, btn_r, 2, false);
 
-    draw_chevron_left(r_cat_prev.x + r_cat_prev.w / 2, hdr_y + 28, 10, BLACK);
+    // Left: <  ALL BOOKS ▾  >  (557)
+    int total_items = static_cast<int>(cat_book_indices.size());
+    char cbuf[24];
+    std::snprintf(cbuf, sizeof(cbuf), "(%d)", total_items);
+    SetFont(f_med, MGRAY);
+    int cnt_w = StringWidth(cbuf);
+
+    int max_left_x = search_cx - btn_r - 36;
+    int left_prev_x = mx - 12;
+    r_cat_prev = {left_prev_x, hdr_y, 52, 64};
+    draw_chevron_left(left_prev_x + 22, btn_cy, 10, BLACK);
+
     std::string cat_label = has_search
         ? ("SEARCH: " + upper_str(g_search_query))
         : upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
-    int cat_w = r_cat_next.x - (mx + 84);
-    r_cat_label_btn = {mx + 44, hdr_y, cat_w + 40, 56};
+    int lbl_x = mx + 46;
+    int max_cat_w = max_left_x - lbl_x - 36 - 48 - cnt_w - 16;
+    if (max_cat_w < 140) max_cat_w = 140;
     SetFont(f_hdr, BLACK);
-    if (StringWidth(cat_label.c_str()) > cat_w) SetFont(f_med, BLACK);
-    DrawTextRect(mx + 48, hdr_y, cat_w, 56, cat_label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-    int lw = std::min(cat_w, StringWidth(cat_label.c_str()));
-    int caret_x = mx + 48 + lw + 22;
-    int caret_y = hdr_y + 28;
-    for (int r = 0; r < 9; ++r) {
-        DrawLine(caret_x - (9 - r), caret_y - 4 + r, caret_x + (9 - r), caret_y - 4 + r, BLACK);
+    if (StringWidth(cat_label.c_str()) > max_cat_w) SetFont(f_med, BLACK);
+    if (StringWidth(cat_label.c_str()) > max_cat_w) SetFont(f_small, BLACK);
+    int lw = std::min(max_cat_w, StringWidth(cat_label.c_str()));
+    DrawTextRect(lbl_x, hdr_y + 4, max_cat_w, 56, cat_label.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+
+    int caret_x = lbl_x + lw + 20;
+    for (int r = 0; r < 8; ++r) {
+        DrawLine(caret_x - (8 - r), btn_cy - 3 + r, caret_x + (8 - r), btn_cy - 3 + r, BLACK);
     }
-    draw_chevron_right(r_cat_next.x + r_cat_next.w / 2, hdr_y + 28, 10, BLACK);
+    int next_x = caret_x + 26;
+    r_cat_next = {next_x - 6, hdr_y, 52, 64};
+    draw_chevron_right(next_x + 18, btn_cy, 10, BLACK);
 
-    int total_items = static_cast<int>(cat_book_indices.size());
-    char cbuf[32];
-    std::snprintf(cbuf, sizeof(cbuf), "%d book%s", total_items, total_items == 1 ? "" : "s");
-    r_books_badge = {count_x, hdr_y, count_w, 56};
-    fill_round_rect(count_x, hdr_y + 4, count_w, 48, 8, BG_CARD);
-    DrawRect(count_x, hdr_y + 4, count_w, 48, MGRAY);
-    SetFont(f_tiny, DGRAY);
-    DrawTextRect(count_x, hdr_y + 4, count_w, 48, cbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+    r_cat_label_btn = {lbl_x - 4, hdr_y, (caret_x + 14) - (lbl_x - 4), 64};
 
-    DrawLine(mx, 90, W - mx, 90, LGRAY);
+    SetFont(f_med, MGRAY);
+    DrawTextRect(next_x + 48, hdr_y + 4, cnt_w + 16, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+
+    DrawLine(mx, 96, W - mx, 96, LGRAY);
 
     // 4x3 Book Cover Grid — pure covers without titles underneath (Opsi 1, exact 2:3 ratio)
     int cols = 4;
