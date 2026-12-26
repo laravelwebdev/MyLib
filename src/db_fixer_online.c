@@ -1540,9 +1540,8 @@ static int restore_progress_from_readstat(sqlite3 *db)
             "  completed = MAX(IFNULL(books_settings.completed,0), excluded.completed),"
             "  completed_ts = MAX(IFNULL(books_settings.completed_ts,0), excluded.completed_ts),"
             "  position_ts = excluded.position_ts"
-            " WHERE (IFNULL(books_settings.position_ts,0) = 0 AND IFNULL(books_settings.cpage,0) = 0 AND IFNULL(books_settings.completed,0) = 0)"
-            "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)"
-            "    OR excluded.completed_ts > IFNULL(books_settings.completed_ts,0)";
+            " WHERE (IFNULL(books_settings.opentime,0) = 0 AND IFNULL(books_settings.position_ts,0) = 0 AND IFNULL(books_settings.cpage,0) = 0 AND IFNULL(books_settings.completed,0) = 0)"
+            "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
         if (sqlite3_prepare_v2(db, up_sql, -1, &up, NULL) == SQLITE_OK && up) {
             while (sqlite3_step(sel) == SQLITE_ROW) {
                 const char *fh = (const char *)sqlite3_column_text(sel, 6);
@@ -1581,6 +1580,97 @@ static int restore_progress_from_readstat(sqlite3 *db)
     return restored;
 }
 
+int bs_ensure_explorer_triggers(const char *explorer_path)
+{
+    if (!explorer_path || !*explorer_path) return -1;
+
+    /* Fast READONLY check: 0 flash writes & minimal lock if already installed. */
+    sqlite3 *rdb = NULL;
+    int trig_count = 0;
+    if (sqlite3_open_v2(explorer_path, &rdb, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !rdb) {
+        if (rdb) sqlite3_close(rdb);
+        return -1;
+    }
+    sqlite3_busy_timeout(rdb, 1000);
+    {
+        sqlite3_stmt *st = NULL;
+        const char *csql =
+            "SELECT COUNT(*) FROM sqlite_master "
+            "WHERE type = 'trigger' AND name IN ("
+            "  'tr_mylib_mark_read_upd',"
+            "  'tr_mylib_mark_read_ins',"
+            "  'tr_mylib_mark_unread');";
+        if (sqlite3_prepare_v2(rdb, csql, -1, &st, NULL) == SQLITE_OK && st) {
+            if (sqlite3_step(st) == SQLITE_ROW) {
+                trig_count = sqlite3_column_int(st, 0);
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    sqlite3_close(rdb);
+    if (trig_count >= 3) return 0;
+
+    /* Install triggers once (self-heals after DB reset or firmware table rebuild). */
+    char bak[1024];
+    int bn = snprintf(bak, sizeof(bak), "%s.mylib-tr-bak", explorer_path);
+    if (bn < 0 || (size_t)bn >= sizeof(bak) || !copy_file_atomic(explorer_path, bak)) {
+        return -1;
+    }
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        return -1;
+    }
+    sqlite3_busy_timeout(db, 3000);
+
+    const char *tr_sql =
+        "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_read_upd "
+        "AFTER UPDATE OF completed ON books_settings "
+        "WHEN IFNULL(NEW.completed, 0) = 1 "
+        " AND (IFNULL(NEW.npage, 0) <= 0 OR IFNULL(NEW.cpage, 0) < NEW.npage) "
+        "BEGIN "
+        "  UPDATE books_settings "
+        "  SET npage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END, "
+        "      cpage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END "
+        "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
+        "END; "
+        "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_read_ins "
+        "AFTER INSERT ON books_settings "
+        "WHEN IFNULL(NEW.completed, 0) = 1 "
+        " AND (IFNULL(NEW.npage, 0) <= 0 OR IFNULL(NEW.cpage, 0) < NEW.npage) "
+        "BEGIN "
+        "  UPDATE books_settings "
+        "  SET npage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END, "
+        "      cpage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END "
+        "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
+        "END; "
+        "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_unread "
+        "AFTER UPDATE OF completed ON books_settings "
+        "WHEN IFNULL(OLD.completed, 0) = 1 AND IFNULL(NEW.completed, 0) = 0 "
+        "BEGIN "
+        "  UPDATE books_settings "
+        "  SET cpage = NULL, npage = NULL "
+        "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
+        "END; "
+        "UPDATE books_settings SET cpage = npage "
+        "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage; "
+        "UPDATE books_settings SET npage = 100, cpage = 100 "
+        "WHERE completed = 1 AND IFNULL(npage, 0) <= 0;";
+
+    int ok = 0;
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        if (sqlite3_exec(db, tr_sql, NULL, NULL, NULL) == SQLITE_OK &&
+            sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
+            ok = 1;
+        } else {
+            sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+        }
+    }
+    sqlite3_close(db);
+    return ok ? 0 : -1;
+}
+
 int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
                              const char *storage_root, int flags,
                              bs_db_fix_progress_cb cb, bs_db_fix_result *out)
@@ -1597,7 +1687,6 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
 
     int do_redis = (flags & BS_SYNC_FLAG_REDIS) != 0;
     int do_cleanup = (flags & BS_SYNC_FLAG_CLEANUP) != 0;
-    int do_progress = (flags & BS_SYNC_FLAG_PROGRESS) != 0;
     int do_covers = (flags & BS_SYNC_FLAG_COVERS) != 0;
 
     char url[512] = "";
@@ -1658,7 +1747,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     }
 
     /* Back up and modify explorer-3.db only when DB operations are requested. */
-    if (do_redis || do_cleanup || do_progress) {
+    if (do_redis || do_cleanup) {
         report_prog(cb, 55, "Backing up library database...");
         char backup_path[1024];
         int bn = snprintf(backup_path, sizeof(backup_path), "%s.pbdbfixer-bak",
@@ -1695,36 +1784,13 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             tx_ok = sync_json_to_db(db, &books, out);
             if (tx_ok) {
                 out->books_synced = sync_sort_fields(db);
+                report_prog(cb, 86, "Restoring reading progress...");
+                out->progress_fixed = restore_progress_from_readstat(db);
             }
         }
         if (tx_ok && do_cleanup) {
             report_prog(cb, 78, "Cleaning ghost books...");
             out->ghost_books_cleaned = remove_ghost_books(db);
-        }
-        if (tx_ok && do_progress) {
-            report_prog(cb, 86, "Fixing reading progress...");
-            int fixed = 0;
-            fixed += restore_progress_from_readstat(db);
-            if (sqlite3_exec(db,
-                             "UPDATE books_settings SET cpage = npage "
-                             "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage;",
-                             NULL, NULL, NULL) == SQLITE_OK) {
-                fixed += sqlite3_changes(db);
-            }
-            if (sqlite3_exec(db,
-                             "UPDATE books_settings SET npage = 100, cpage = 100 "
-                             "WHERE completed = 1 AND IFNULL(npage, 0) <= 0;",
-                             NULL, NULL, NULL) == SQLITE_OK) {
-                fixed += sqlite3_changes(db);
-            }
-            /* Mark as unread rule: if completed=0 and cpage >= npage, reset cpage & npage to NULL */
-            if (sqlite3_exec(db,
-                             "UPDATE books_settings SET cpage = NULL, npage = NULL "
-                             "WHERE IFNULL(completed, 0) = 0 AND npage > 0 AND cpage >= npage;",
-                             NULL, NULL, NULL) == SQLITE_OK) {
-                fixed += sqlite3_changes(db);
-            }
-            out->progress_fixed = fixed;
         }
         if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
             out->ok = 1;
@@ -1763,6 +1829,10 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         if (do_redis) {
             int n = snprintf(p, rem, "Books updated: %d\n", out->books_updated);
             if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            if (out->progress_fixed > 0) {
+                n = snprintf(p, rem, "Reading progress restored: %d\n", out->progress_fixed);
+                if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            }
         }
         if (do_cleanup) {
             int n = snprintf(p, rem, "Ghost books removed: %d\n", out->ghost_books_cleaned);
@@ -1771,10 +1841,6 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
                 n = snprintf(p, rem, "Temp folders cleaned: %d\n", out->system_folders_cleaned);
                 if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
             }
-        }
-        if (do_progress) {
-            int n = snprintf(p, rem, "Reading progress fixed: %d\n", out->progress_fixed);
-            if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
         }
         if (do_covers) {
             int n = snprintf(p, rem, "Covers downloaded: %d\n", out->covers_downloaded);
@@ -2453,7 +2519,7 @@ int bs_register_local_book_file(const char *explorer_path,
     if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         long long folder_id = 0;
         sqlite3_stmt *fst = NULL;
-        if (sqlite3_prepare_v2(db, "SELECT id FROM folders WHERE name = ?1 AND storageid = 1 LIMIT 1", -1, &fst, NULL) == SQLITE_OK) {
+        if (sqlite3_prepare_v2(db, "SELECT id FROM folders WHERE name = ?1 COLLATE NOCASE AND storageid = 1 LIMIT 1", -1, &fst, NULL) == SQLITE_OK) {
             sqlite3_bind_text(fst, 1, dir, -1, SQLITE_TRANSIENT);
             if (sqlite3_step(fst) == SQLITE_ROW) folder_id = sqlite3_column_int64(fst, 0);
             sqlite3_finalize(fst);
@@ -2464,6 +2530,21 @@ int bs_register_local_book_file(const char *explorer_path,
             sqlite3_finalize(fst);
         }
         if (folder_id > 0) {
+            unsigned char hash_blob[16];
+            char fh_low[33] = "";
+            int blob_ok = 0;
+            if (fast_hash && strlen(fast_hash) == 32) {
+                blob_ok = 1;
+                for (int hi = 0; hi < 32; ++hi) {
+                    fh_low[hi] = (char)tolower((unsigned char)fast_hash[hi]);
+                }
+                fh_low[32] = '\0';
+                for (int hi = 0; hi < 16; ++hi) {
+                    unsigned int bv = 0;
+                    if (sscanf(fh_low + hi * 2, "%2x", &bv) != 1) { blob_ok = 0; break; }
+                    hash_blob[hi] = (unsigned char)bv;
+                }
+            }
             sqlite3_stmt *ist = NULL;
             if (sqlite3_prepare_v2(db,
                     "INSERT INTO files(storageid, folder_id, book_id, filename, size, modification_time, fast_hash, ext)"
@@ -2475,19 +2556,17 @@ int bs_register_local_book_file(const char *explorer_path,
                 sqlite3_bind_text(ist, 3, fname, -1, SQLITE_TRANSIENT);
                 sqlite3_bind_int64(ist, 4, fsize);
                 sqlite3_bind_int64(ist, 5, now_ts);
-                unsigned char hash_blob[16];
-                int blob_ok = 0;
-                if (fast_hash && strlen(fast_hash) == 32) {
-                    blob_ok = 1;
-                    for (int hi = 0; hi < 16; ++hi) {
-                        unsigned int bv = 0;
-                        if (sscanf(fast_hash + hi * 2, "%2x", &bv) != 1) { blob_ok = 0; break; }
-                        hash_blob[hi] = (unsigned char)bv;
-                    }
-                }
                 if (blob_ok) sqlite3_bind_blob(ist, 6, hash_blob, 16, SQLITE_TRANSIENT);
                 else sqlite3_bind_text(ist, 6, fast_hash ? fast_hash : "", -1, SQLITE_TRANSIENT);
                 sqlite3_bind_text(ist, 7, ext, -1, SQLITE_TRANSIENT);
+                sqlite3_step(ist);
+                sqlite3_finalize(ist);
+            }
+            if (blob_ok && sqlite3_prepare_v2(db,
+                    "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)",
+                    -1, &ist, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(ist, 1, fh_low, 32, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(ist, 2, book_id);
                 sqlite3_step(ist);
                 sqlite3_finalize(ist);
             }

@@ -81,6 +81,7 @@ void HideHourglass(void);
 void SetHardTimer(const char *name, void (*proc)(void), int ms);
 void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
+int FastBookHash(const char *path, unsigned char *out16, int out_len);
 int QueryNetwork(void);
 void Message(int icon, const char *title, const char *text, int timeout);
 int DialogSynchro(int icon, const char *title, const char *text,

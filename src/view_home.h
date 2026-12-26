@@ -1,7 +1,7 @@
 static void draw_sync_options_modal(int W, int dock_y) {
     int pw = std::min(W - 88, 900);
     int row_h = 88;
-    int ph = 186 + row_h * 4 + 38;
+    int ph = 186 + row_h * 3 + 38;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_sync_box = {px, py, pw, ph};
@@ -15,16 +15,15 @@ static void draw_sync_options_modal(int W, int dock_y) {
     DrawTextRect(px + 38, py + 20, pw - 140, 48, "SYNC & MAINTENANCE", ALIGN_LEFT | VALIGN_MIDDLE);
     DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
 
-    const char *opt_labels[4] = {
+    const char *opt_labels[3] = {
         "Sync Metadata (Redis)",
         "Cleanup",
-        "Fix Progress Read",
         "Download Missing Covers"
     };
-    const char *opt_tags[4] = {"Online", "Local", "Local", "Online"};
-    bool opt_vals[4] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_progress, g_sync_opt_covers};
+    const char *opt_tags[3] = {"Online", "Local", "Online"};
+    bool opt_vals[3] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_covers};
     int ry0 = py + 96;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
         if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
         DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
@@ -48,7 +47,7 @@ static void draw_sync_options_modal(int W, int dock_y) {
     SetFont(f_small, BLACK);
     DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_progress || g_sync_opt_covers;
+    bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_covers;
     FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
     SetFont(f_small, any_sel ? WHITE : DGRAY);
     DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
@@ -313,6 +312,21 @@ static void draw_category_list_view(int W, int dock_y) {
     DrawTextRect(W / 2 - 140, py, 280, ftr_h, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
+static void draw_home_quote_section(int W, int q_top, int q_h) {
+    int mx = 56;
+    r_quote_box = {mx, q_top, W - mx * 2, q_h};
+    FillArea(mx, q_top, W - mx * 2, q_h, WHITE);
+    const BookQuote &q = kBookQuotes[g_quote_idx % kNumQuotes];
+    std::string qt = std::string("\"") + q.text + "\"";
+    std::string qa = std::string("— ") + q.author;
+    int inner_h = 40 + 8 + 32;
+    int y0 = q_top + std::max(0, (q_h - inner_h) / 2);
+    SetFont(f_small, BLACK);
+    DrawTextRect(mx + 24, y0, W - mx * 2 - 48, 40, qt.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    SetFont(f_tiny, MGRAY);
+    DrawTextRect(mx + 24, y0 + 48, W - mx * 2 - 48, 32, qa.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+}
+
 static void draw_ui() {
     ClearScreen();
     int W = ScreenWidth();
@@ -459,11 +473,22 @@ static void draw_ui() {
 
     // Minimal pagination bar matching the unified design: < Prev | Page X of Y | Next >
     int py = dock_y - 68;
+    int grid_bot = gy0 + 3 * gh + 2 * row_gap;
+    int pag_line_y = py - 12;
+    int q_gap = pag_line_y - grid_bot;
+    if (q_gap >= 96) {
+        int q_h = std::min(108, std::max(84, q_gap - 24));
+        int q_top = grid_bot + (q_gap - q_h) / 2;
+        draw_home_quote_section(W, q_top, q_h);
+    } else {
+        r_quote_box = {0, 0, 0, 0};
+    }
+
     r_gal_prev = {mx, py - 6, 170, 56};
     r_gal_next = {W - mx - 170, py - 6, 170, 56};
     int c_prev = (gallery_page > 0) ? BLACK : MGRAY;
     int c_next = (gallery_page + 1 < total_pages) ? BLACK : MGRAY;
-    DrawLine(mx, py - 12, W - mx, py - 12, LGRAY);
+    DrawLine(mx, pag_line_y, W - mx, pag_line_y, LGRAY);
     SetFont(f_small, c_prev);
     DrawTextRect(mx, py, 160, 44, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
     SetFont(f_small, c_next);
