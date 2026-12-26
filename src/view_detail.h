@@ -2,7 +2,7 @@ static void draw_collection_popup(int W, int dock_y) {
     int pw = std::min(W - 88, 900);
     int rows = std::min(8, static_cast<int>(g_collections.size()));
     int row_h = 86;
-    int ph = 216 + (rows > 0 ? rows * row_h : row_h) + 28;
+    int ph = 240 + (rows > 0 ? rows * row_h : row_h) + 28;
     if (ph > dock_y - 60) ph = dock_y - 60;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
@@ -18,8 +18,8 @@ static void draw_collection_popup(int W, int dock_y) {
     DrawTextRect(r_coll_close.x, r_coll_close.y, r_coll_close.w, r_coll_close.h, "X", ALIGN_CENTER | VALIGN_MIDDLE);
 
     int iy = py + 92;
-    int ih = 72;
-    int btn_w = 156;
+    int ih = 96;
+    int btn_w = 172;
     r_coll_input_box = {px + 38, iy, pw - 76 - btn_w - 16, ih};
     r_coll_add_btn = {px + pw - 38 - btn_w, iy, btn_w, ih};
 
