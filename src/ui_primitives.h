@@ -101,4 +101,35 @@ static inline void draw_pagination_footer(int x, int y, int w, int h,
     DrawTextRect(x + w / 2 - 120, y + 6, 240, h - 12, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 }
 
+static inline void draw_checkbox(int x, int y, int size, bool checked) {
+    if (checked) {
+        FillArea(x, y, size, size, BLACK);
+        int x1 = x + size * 22 / 100;
+        int y1 = y + size * 52 / 100;
+        int x2 = x + size * 43 / 100;
+        int y2 = y + size * 73 / 100;
+        int x3 = x + size * 79 / 100;
+        int y3 = y + size * 30 / 100;
+        DrawLine(x1, y1, x2, y2, WHITE);
+        DrawLine(x1, y1 + 1, x2, y2 + 1, WHITE);
+        DrawLine(x1 + 1, y1, x2 + 1, y2, WHITE);
+        DrawLine(x2, y2, x3, y3, WHITE);
+        DrawLine(x2, y2 + 1, x3, y3 + 1, WHITE);
+        DrawLine(x2 + 1, y2, x3 + 1, y3, WHITE);
+    } else {
+        FillArea(x, y, size, size, WHITE);
+        DrawRect(x, y, size, size, DGRAY);
+        DrawRect(x + 1, y + 1, size - 2, size - 2, DGRAY);
+    }
+}
+
+static inline bool require_network() {
+    if (QueryNetwork() <= 0) {
+        Message(ICON_WARNING, "No Internet Connection",
+                "Please connect to Wi-Fi and try again.", 2500);
+        return false;
+    }
+    return true;
+}
+
 #endif /* MYLIB_UI_PRIMITIVES_H */

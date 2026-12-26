@@ -48,6 +48,8 @@ void SoftUpdate(void);
 void SetHardTimer(const char *name, void (*proc)(void), int ms);
 void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
+int QueryNetwork(void);
+void Message(int icon, const char *title, const char *text, int timeout);
 typedef void (*iv_keyboardhandler)(char *text);
 void OpenKeyboard(const char *title, char *buffer, int maxlen, int flags, iv_keyboardhandler hproc);
 
@@ -78,6 +80,7 @@ static constexpr int SQLITE_NULL = 5;
 #define SQLITE_TRANSIENT ((void (*)(void *))-1)
 
 static constexpr int KBD_NORMAL = 0;
+static constexpr int ICON_WARNING = 3;
 
 static constexpr int EVT_INIT        = 21;
 static constexpr int EVT_EXIT        = 22;

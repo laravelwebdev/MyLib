@@ -239,10 +239,13 @@ static void draw_ui() {
                 r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
                 if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
                 DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
-                std::string row_txt = std::string(opt_vals[i] ? "[v]  " : "[ ]  ") + opt_labels[i];
+                int cb_sz = 32;
+                int cb_x = r_sync_opts[i].x + 16;
+                int cb_y = r_sync_opts[i].y + (row_h - cb_sz) / 2;
+                draw_checkbox(cb_x, cb_y, cb_sz, opt_vals[i]);
                 SetFont(f_small, BLACK);
-                DrawTextRect(r_sync_opts[i].x + 16, r_sync_opts[i].y, r_sync_opts[i].w - 130, row_h,
-                             row_txt.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+                DrawTextRect(cb_x + cb_sz + 18, r_sync_opts[i].y, r_sync_opts[i].w - cb_sz - 148, row_h,
+                             opt_labels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
                 SetFont(f_tiny, MGRAY);
                 DrawTextRect(r_sync_opts[i].x + r_sync_opts[i].w - 110, r_sync_opts[i].y, 94, row_h,
                              opt_tags[i], ALIGN_RIGHT | VALIGN_MIDDLE);

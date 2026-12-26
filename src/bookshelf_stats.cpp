@@ -912,6 +912,9 @@ static int main_handler(int type, int par1, int par2) {
                         g_dl_book_state = 1;
                         g_dl_book_pct = 0;
                         g_dl_book_msg = "Connecting to Google Drive...";
+                        if (!require_network()) {
+                            return 0;
+                        }
                         draw_ui();
                         std::string fname = bk.cloud_path;
                         size_t sl = fname.rfind('/');
@@ -1007,6 +1010,9 @@ static int main_handler(int type, int par1, int par2) {
                     draw_ui();
                 } else if (r_menu_dl_cover.contains(par1, par2)) {
                     show_cover_menu = false;
+                    if (!require_network()) {
+                        return 0;
+                    }
                     g_cover_dl_state = 1;
                     g_cover_dl_ok = false;
                     g_cover_dl_msg = "";
@@ -1249,6 +1255,10 @@ static int main_handler(int type, int par1, int par2) {
                     if (g_sync_opt_progress) flags |= BS_SYNC_FLAG_PROGRESS;
                     if (g_sync_opt_covers) flags |= BS_SYNC_FLAG_COVERS;
                     if (flags != 0) {
+                        bool needs_net = (flags & (BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_COVERS)) != 0;
+                        if (needs_net && !require_network()) {
+                            return 0;
+                        }
                         g_sync_state = 2;
                         g_sync_pct = 5;
                         g_sync_step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
@@ -1398,6 +1408,10 @@ static int main_handler(int type, int par1, int par2) {
                 draw_ui();
             } else if (r_menu_dl_cover.contains(par1, par2)) {
                 show_cover_menu = false;
+                if (!require_network()) {
+                    draw_ui();
+                    return 0;
+                }
                 g_cover_dl_state = 1;
                 g_cover_dl_ok = false;
                 g_cover_dl_msg = "";
