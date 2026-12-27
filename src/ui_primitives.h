@@ -41,12 +41,11 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
     }
     size_t bytes = 8 + static_cast<size_t>(size) * static_cast<size_t>(size) + 16;
     ibitmap *bmp = static_cast<ibitmap *>(std::calloc(1, bytes));
-    if (!bmp) return nullptr;
+    if (!bmp) return;
     bmp->width = static_cast<unsigned short>(size);
     bmp->height = static_cast<unsigned short>(size);
     bmp->depth = 8;
     bmp->scanline = static_cast<unsigned short>(size);
-    int half = size / 2;
 
     unsigned char bg_g = static_cast<unsigned char>(bg_color & 0xFF);
     double sweep = (static_cast<double>(pct) / 100.0) * 2.0 * 3.14159265358979323846;
