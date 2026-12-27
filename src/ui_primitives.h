@@ -390,7 +390,7 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
 static inline void draw_circle_badge_masked(int cx, int cy, int r, int kind) {
     ibitmap *bmp = get_circle_icon_bmp(r, kind, false, true);
     if (!bmp) return;
-    DrawCircle(cx, cy, r + 2, 0xFFFFFF);
+    DrawCircle(cx, cy, r + 2, COVER_WHITE);
     int size = static_cast<int>(bmp->width);
     int half = size / 2;
     double r_lim = static_cast<double>(r) + 0.5;
@@ -436,21 +436,21 @@ static inline void draw_finished_bookmark(int bx, int by, bool hero) {
     int body_h = h - nh;
 
     // Crisp white outer border so bookmark pops on dark covers
-    FillArea(bx - 2, by, w + 4, body_h + 1, 0xFFFFFF);
+    FillArea(bx - 2, by, w + 4, body_h + 1, COVER_WHITE);
     for (int dy = 0; dy <= nh + 2; ++dy) {
         int span = (dy <= nh) ? ((w / 2) * (nh - dy) / nh) : 0;
         int lw = span + 2;
-        FillArea(bx - 2, by + body_h + dy, lw, 1, 0xFFFFFF);
-        FillArea(bx + w - span, by + body_h + dy, lw, 1, 0xFFFFFF);
+        FillArea(bx - 2, by + body_h + dy, lw, 1, COVER_WHITE);
+        FillArea(bx + w - span, by + body_h + dy, lw, 1, COVER_WHITE);
     }
 
     // Solid black bookmark body + V-notch tails
-    FillArea(bx, by, w, body_h, 0x000000);
+    FillArea(bx, by, w, body_h, COVER_BLACK);
     for (int dy = 0; dy < nh; ++dy) {
         int span = (w / 2) * (nh - dy) / nh;
         if (span > 0) {
-            FillArea(bx, by + body_h + dy, span, 1, 0x000000);
-            FillArea(bx + w - span, by + body_h + dy, span, 1, 0x000000);
+            FillArea(bx, by + body_h + dy, span, 1, COVER_BLACK);
+            FillArea(bx + w - span, by + body_h + dy, span, 1, COVER_BLACK);
         }
     }
 
@@ -463,11 +463,11 @@ static inline void draw_finished_bookmark(int bx, int by, bool hero) {
     int y3 = by + body_h * 28 / 100;
     int thick = hero ? 3 : 2;
     for (int t = 0; t <= thick; ++t) {
-        DrawLine(x1, y1 + t, x2, y2 + t, 0xFFFFFF);
-        DrawLine(x2, y2 + t, x3, y3 + t, 0xFFFFFF);
+        DrawLine(x1, y1 + t, x2, y2 + t, COVER_WHITE);
+        DrawLine(x2, y2 + t, x3, y3 + t, COVER_WHITE);
         if (t > 0) {
-            DrawLine(x1 + t, y1, x2 + t, y2, 0xFFFFFF);
-            DrawLine(x2 + t, y2, x3 + t, y3, 0xFFFFFF);
+            DrawLine(x1 + t, y1, x2 + t, y2, COVER_WHITE);
+            DrawLine(x2 + t, y2, x3 + t, y3, COVER_WHITE);
         }
     }
 }

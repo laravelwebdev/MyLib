@@ -1131,12 +1131,25 @@ static void resume_refresh_once() {
 }
 
 static void sync_system_theme(bool force = false) {
-    bool dark = (hw_is_screen_mode_inverted() != 0);
+    typedef int (*inv_get_fn)(void);
+    typedef void (*panel_inv_fn)(int);
+    static bool s_probed = false;
+    static inv_get_fn s_is_inverted = nullptr;
+    static panel_inv_fn s_set_panel_inv = nullptr;
+    if (!s_probed) {
+        s_probed = true;
+        void *lib = dlopen("libinkview.so", RTLD_LAZY);
+        if (lib) {
+            s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "hw_is_screen_mode_inverted"));
+            s_set_panel_inv = reinterpret_cast<panel_inv_fn>(dlsym(lib, "SetPanelInvert"));
+        }
+    }
+    bool dark = (s_is_inverted && s_is_inverted() != 0);
     if (force || dark != g_dark_mode) {
         apply_theme_colors(dark);
         clear_icon_btn_cache();
         clear_donut_ring_cache();
-        SetPanelInvert(dark ? 1 : 0);
+        if (s_set_panel_inv) s_set_panel_inv(dark ? 1 : 0);
     }
 }
 

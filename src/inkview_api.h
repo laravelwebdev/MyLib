@@ -83,8 +83,6 @@ void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
 int FastBookHash(const char *path, unsigned char *out16, int out_len);
 int QueryNetwork(void);
-int hw_is_screen_mode_inverted(void);
-void SetPanelInvert(int invert);
 void Message(int icon, const char *title, const char *text, int timeout);
 int DialogSynchro(int icon, const char *title, const char *text,
                   const char *button1, const char *button2, const char *button3);
@@ -162,6 +160,9 @@ static constexpr int ALIGN_RIGHT   = 4;
 static constexpr int VALIGN_MIDDLE = 0x20;
 static constexpr int DOTS          = 0x100;
 static constexpr int IMAGE_BW      = 0;
+
+static constexpr int COVER_BLACK = 0x000000;
+static constexpr int COVER_WHITE = 0xFFFFFF;
 
 inline bool g_dark_mode   = false;
 inline int BLACK        = 0x000000;
