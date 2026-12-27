@@ -3307,6 +3307,88 @@ static int epub_count_spine_items(const char *epub_path)
     return spine_count;
 }
 
+static int pdf_parse_count_near(const char *buf, size_t len, size_t pos)
+{
+    /* Search within the enclosing << ... >> (bounded to +/- 1024 bytes) for /Count <N> */
+    size_t start = (pos > 1024) ? (pos - 1024) : 0;
+    size_t end = (pos + 1024 < len) ? (pos + 1024) : len;
+    for (size_t i = pos; i > start + 1; --i) {
+        if (buf[i - 2] == '<' && buf[i - 1] == '<') {
+            start = i;
+            break;
+        }
+    }
+    for (size_t i = pos; i + 1 < end; ++i) {
+        if (buf[i] == '>' && buf[i + 1] == '>') {
+            end = i;
+            break;
+        }
+    }
+    int best = 0;
+    for (size_t i = start; i + 7 < end; ++i) {
+        if (memcmp(buf + i, "/Count", 6) == 0 &&
+            (buf[i + 6] == ' ' || buf[i + 6] == '\t' || buf[i + 6] == '\r' || buf[i + 6] == '\n')) {
+            size_t j = i + 6;
+            while (j < end && (buf[j] == ' ' || buf[j] == '\t' || buf[j] == '\r' || buf[j] == '\n'))
+                j++;
+            int val = 0;
+            size_t dstart = j;
+            while (j < end && isdigit((unsigned char)buf[j]) && val < 100000) {
+                val = val * 10 + (buf[j] - '0');
+                j++;
+            }
+            if (j > dstart && val > best) best = val;
+        }
+    }
+    return best;
+}
+
+static int pdf_count_pages(const char *pdf_path)
+{
+    if (!pdf_path || !*pdf_path) return 0;
+    FILE *fp = fopen(pdf_path, "rb");
+    if (!fp) return 0;
+
+    const size_t chunk = 65536;
+    const size_t overlap = 2048;
+    char *buf = (char *)malloc(chunk + overlap);
+    if (!buf) {
+        fclose(fp);
+        return 0;
+    }
+
+    int max_pages = 0;
+    size_t carry = 0;
+    for (;;) {
+        size_t n = fread(buf + carry, 1, chunk, fp);
+        size_t total = carry + n;
+        if (total < 12) break;
+
+        for (size_t i = 0; i + 11 < total; ++i) {
+            if (buf[i] == '/' && memcmp(buf + i, "/Type", 5) == 0) {
+                size_t j = i + 5;
+                while (j < total && (buf[j] == ' ' || buf[j] == '\t' || buf[j] == '\r' || buf[j] == '\n'))
+                    j++;
+                if (j + 6 <= total && memcmp(buf + j, "/Pages", 6) == 0) {
+                    char next = (j + 6 < total) ? buf[j + 6] : ' ';
+                    if (!isalnum((unsigned char)next) && next != '_') {
+                        int c = pdf_parse_count_near(buf, total, j);
+                        if (c > max_pages) max_pages = c;
+                    }
+                }
+            }
+        }
+
+        if (n < chunk) break;
+        carry = (total > overlap) ? overlap : total;
+        memmove(buf, buf + total - carry, carry);
+    }
+
+    free(buf);
+    fclose(fp);
+    return max_pages;
+}
+
 int bs_compute_end_position(const char *path,
                             const char *ext,
                             int npage,
@@ -3337,8 +3419,11 @@ int bs_compute_end_position(const char *path,
     }
 
     if (strcmp(low_ext, "pdf") == 0) {
-        int page = (npage > 0) ? npage : 100;
-        snprintf(out, (size_t)out_sz, "#pdfloc(0,%d)", page);
+        int real_pages = (path && *path) ? pdf_count_pages(path) : 0;
+        int total_pages = (real_pages > 0) ? real_pages : npage;
+        if (total_pages <= 0) return -1;
+        /* PocketBook #pdfloc(0, idx) is 0-indexed, so last page is (total_pages - 1). */
+        snprintf(out, (size_t)out_sz, "#pdfloc(0,%d)", total_pages - 1);
         return 0;
     }
     if (strcmp(low_ext, "epub") == 0 && path && *path) {
