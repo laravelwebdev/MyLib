@@ -141,20 +141,26 @@ static void draw_filter_hub_view(int W, int dock_y) {
         DrawTextRect(mx + 68, sy, cw - 92, sh, "Search title or author...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     }
 
-    // STATUS — 3x2 KPI cards (solid black when active)
+    // STATUS — 4x2 KPI cards (solid black when active)
     int st_lbl_y = sy + sh + 44;
     SetFont(f_label, MGRAY);
     DrawString(mx, st_lbl_y, "STATUS");
 
-    static const char *kKeys[6] = {"ALL BOOKS", "READING", "FINISHED", "RECENTLY READ", "UNREAD", "FAVORITE"};
-    static const char *kLabels[6] = {"All Books", "Reading", "Finished", "Recent", "Unread", "Favorites"};
-    int gap = 22;
-    int card_w = (cw - gap * 2) / 3;
+    static const char *kKeys[8] = {
+        "ALL BOOKS", "READING", "COMPLETED", "FINISHED",
+        "RECENTLY READ", "RECENTLY ADDED", "UNREAD", "FAVORITE"
+    };
+    static const char *kLabels[8] = {
+        "All Books", "Reading", "Completed", "Finished",
+        "Recent", "Added", "Unread", "Favorites"
+    };
+    int gap = 18;
+    int card_w = (cw - gap * 3) / 4;
     int card_h = 156;
     int grid_y = st_lbl_y + 44;
 
-    for (int i = 0; i < 6; ++i) {
-        int col = i % 3, row = i / 3;
+    for (int i = 0; i < 8; ++i) {
+        int col = i % 4, row = i / 4;
         int cx = mx + col * (card_w + gap);
         int cy = grid_y + row * (card_h + gap);
         r_fhub_status[i] = {cx, cy, card_w, card_h};
@@ -166,16 +172,16 @@ static void draw_filter_hub_view(int W, int dock_y) {
         if (active) {
             fill_round_rect(cx, cy, card_w, card_h, 14, BLACK);
             SetFont(f_hdr, WHITE);
-            DrawTextRect(cx + 28, cy + 28, card_w - 56, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            DrawTextRect(cx + 22, cy + 28, card_w - 44, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
             SetFont(f_small, WHITE);
-            DrawTextRect(cx + 28, cy + 92, card_w - 56, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            DrawTextRect(cx + 22, cy + 92, card_w - 44, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         } else {
             fill_round_rect(cx, cy, card_w, card_h, 14, 0xD8D8D8);
             fill_round_rect(cx + 2, cy + 2, card_w - 4, card_h - 4, 12, BG_CARD);
             SetFont(f_hdr, BLACK);
-            DrawTextRect(cx + 28, cy + 28, card_w - 56, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            DrawTextRect(cx + 22, cy + 28, card_w - 44, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
             SetFont(f_small, DGRAY);
-            DrawTextRect(cx + 28, cy + 92, card_w - 56, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            DrawTextRect(cx + 22, cy + 92, card_w - 44, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         }
     }
 

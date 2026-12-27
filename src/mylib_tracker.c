@@ -13,7 +13,6 @@
 #include <unistd.h>
 
 #include "config.h"
-#include "db_fixer_online.h"
 
 #define EXPLORER_DB MYLIB_EXPLORER_DB
 #define STATS_DIR   MYLIB_STATS_DIR
@@ -208,12 +207,7 @@ static void upsert_book(tracker *t, const pb_state *s)
         "  cpage = excluded.cpage,"
         "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
         "  completed = excluded.completed,"
-        "  completed_ts = CASE"
-        "    WHEN excluded.completed = 0 AND excluded.cpage = 0 THEN 0"
-        "    WHEN IFNULL(books.completed, 0) = 1 AND IFNULL(books.completed_ts, 0) > 0 THEN books.completed_ts"
-        "    WHEN excluded.completed_ts > 0 THEN excluded.completed_ts"
-        "    ELSE books.completed_ts"
-        "  END,"
+        "  completed_ts = CASE WHEN excluded.completed = 0 THEN 0 WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END,"
         "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen)";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
@@ -737,7 +731,6 @@ int mylib_tracker_run(void)
 
         if (t.stats && tracker_read_state(t.explorer_path, &s) == 0)
             tracker_observe(&t, &s, present);
-        bs_fill_completed_end_positions(t.explorer_path);
         wait_for_library_change(wfd);
     }
     {

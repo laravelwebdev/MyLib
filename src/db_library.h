@@ -1,11 +1,55 @@
+struct CachedBookCover {
+    std::string fast_hash;
+    std::string resource_id;
+    ibitmap *cover_hero = nullptr;
+    ibitmap *cover_thumb = nullptr;
+    ibitmap *cover_gal = nullptr;
+    bool cover_hero_tried = false;
+    bool cover_thumb_tried = false;
+    bool cover_gal_tried = false;
+};
+
+static void free_cached_book_cover(CachedBookCover &c) {
+    if (c.cover_hero && c.cover_hero != c.cover_thumb && c.cover_hero != c.cover_gal) {
+        std::free(c.cover_hero);
+    }
+    if (c.cover_gal && c.cover_gal != c.cover_thumb) {
+        std::free(c.cover_gal);
+    }
+    if (c.cover_thumb) {
+        std::free(c.cover_thumb);
+    }
+    c.cover_hero = nullptr;
+    c.cover_thumb = nullptr;
+    c.cover_gal = nullptr;
+}
+
 static void load_data() {
     long long prev_selected_id = -1;
     if (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size())) {
         prev_selected_id = all_books[selected_book_idx].id;
     }
+    std::unordered_map<long long, CachedBookCover> prev_covers;
+    prev_covers.reserve(all_books.size());
+    for (auto &b : all_books) {
+        if (b.id > 0 && (b.cover_hero || b.cover_thumb || b.cover_gal ||
+                         b.cover_hero_tried || b.cover_thumb_tried || b.cover_gal_tried)) {
+            CachedBookCover c;
+            c.fast_hash = std::move(b.fast_hash);
+            c.resource_id = std::move(b.resource_id);
+            c.cover_hero = b.cover_hero;
+            c.cover_thumb = b.cover_thumb;
+            c.cover_gal = b.cover_gal;
+            c.cover_hero_tried = b.cover_hero_tried;
+            c.cover_thumb_tried = b.cover_thumb_tried;
+            c.cover_gal_tried = b.cover_gal_tried;
+            prev_covers[b.id] = std::move(c);
+        }
+        b.cover_hero = nullptr;
+        b.cover_thumb = nullptr;
+        b.cover_gal = nullptr;
+    }
     g_detail_synopsis_id = -1;
-    free_all_covers();
-    clear_mini_covers();
     all_books.clear();
     g_book_hash_map.clear();
     g_book_id_map.clear();
@@ -40,7 +84,8 @@ static void load_data() {
             "SUM(CASE WHEN st.type = 1 AND f.storageid IS NOT NULL THEN 1 ELSE 0 END), "
             "MAX(IFNULL(f.storageid, 1)), "
             "IFNULL(b.ts_added, 0), "
-            "MAX(IFNULL(s.favorite, 0)) "
+            "MAX(IFNULL(s.favorite, 0)), "
+            "IFNULL(b.first_finished_ts, 0) "
             "FROM books_impl b "
             "LEFT JOIN files f ON f.book_id = b.id "
             "LEFT JOIN storages st ON st.id = f.storageid "
@@ -87,6 +132,7 @@ static void load_data() {
                 item.storage_id = sqlite3_column_int(stmt, 17);
                 item.ts_added = sqlite3_column_int64(stmt, 18);
                 item.favorite = sqlite3_column_int(stmt, 19);
+                item.first_finished_ts = sqlite3_column_int64(stmt, 20);
                 {
                     std::string ct = item.title;
                     size_t up = ct.find('_');
@@ -102,16 +148,44 @@ static void load_data() {
                 }
 
                 g_stats.total_books++;
-                if (item.completed) g_stats.finished_books++;
-                else if (item.opentime > 0 || item.cpage > 0) g_stats.reading_books++;
+                if (item.first_finished_ts > 0) g_stats.finished_books++;
+                if (!item.completed && (item.opentime > 0 || item.cpage > 0)) g_stats.reading_books++;
                 if (item.cpage > 0) g_stats.total_pages += item.cpage;
                 if (!item.genre.empty()) genre_counts[item.genre]++;
                 if (!item.series.empty()) series_counts[item.series]++;
                 if (!item.author.empty()) author_counts[item.author]++;
 
+                if (item.id > 0) {
+                    auto cit = prev_covers.find(item.id);
+                    if (cit != prev_covers.end()) {
+                        if (cit->second.fast_hash == item.fast_hash &&
+                            cit->second.resource_id == item.resource_id) {
+                            item.cover_hero = cit->second.cover_hero;
+                            item.cover_thumb = cit->second.cover_thumb;
+                            item.cover_gal = cit->second.cover_gal;
+                            item.cover_hero_tried = cit->second.cover_hero_tried;
+                            item.cover_thumb_tried = cit->second.cover_thumb_tried;
+                            item.cover_gal_tried = cit->second.cover_gal_tried;
+                            cit->second.cover_hero = nullptr;
+                            cit->second.cover_thumb = nullptr;
+                            cit->second.cover_gal = nullptr;
+                        } else {
+                            free_cached_book_cover(cit->second);
+                            clear_mini_covers();
+                        }
+                        prev_covers.erase(cit);
+                    }
+                }
                 all_books.push_back(std::move(item));
             }
             sqlite3_finalize(stmt);
+            for (auto &kv : prev_covers) {
+                free_cached_book_cover(kv.second);
+            }
+            if (!prev_covers.empty()) {
+                clear_mini_covers();
+            }
+            prev_covers.clear();
 
             // Build O(1) lookup maps for collections, session stats, and Calendar/Year views
             std::unordered_map<long long, int> &id_to_idx = g_book_id_map;
@@ -195,12 +269,13 @@ static void load_data() {
             g_cat_authors.clear();
             categories.clear();
 
-            int cnt_recent_read = 0, cnt_reading = 0, cnt_unread = 0, cnt_finished = 0, cnt_fav = 0;
+            int cnt_recent_read = 0, cnt_reading = 0, cnt_unread = 0, cnt_completed = 0, cnt_finished = 0, cnt_fav = 0;
             for (const auto &b : all_books) {
                 if (b.opentime > 0) cnt_recent_read++;
-                if (b.completed) cnt_finished++;
+                if (b.completed) cnt_completed++;
                 else if (b.cpage > 0) cnt_reading++;
                 else if (b.opentime == 0) cnt_unread++;
+                if (b.first_finished_ts > 0) cnt_finished++;
                 if (b.favorite) cnt_fav++;
             }
 
@@ -208,8 +283,9 @@ static void load_data() {
             g_cat_status.push_back({"RECENTLY READ", "Recently Read", cnt_recent_read});
             g_cat_status.push_back({"RECENTLY ADDED", "Recently Added", static_cast<int>(all_books.size())});
             g_cat_status.push_back({"READING", "Reading", cnt_reading});
-            g_cat_status.push_back({"UNREAD", "Unread", cnt_unread});
+            g_cat_status.push_back({"COMPLETED", "Completed", cnt_completed});
             g_cat_status.push_back({"FINISHED", "Finished", cnt_finished});
+            g_cat_status.push_back({"UNREAD", "Unread", cnt_unread});
             g_cat_favs.clear();
             g_cat_favs.push_back({"FAVORITE", "Favorites", cnt_fav});
 
@@ -232,6 +308,13 @@ static void load_data() {
         }
     }
     if (db) sqlite3_close(db);
+    if (!prev_covers.empty()) {
+        for (auto &kv : prev_covers) {
+            free_cached_book_cover(kv.second);
+        }
+        clear_mini_covers();
+        prev_covers.clear();
+    }
 
     sqlite3 *bsdb = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
@@ -414,54 +497,22 @@ static void load_betterstats_year(int year) {
             }
             sqlite3_finalize(stmt);
         }
-        // Finished books saved in readstat.db (filtered directly by year in SQL)
-        std::unordered_map<std::string, int> year_seen_books;
-        char fsql[256];
-        std::snprintf(fsql, sizeof(fsql),
-            "SELECT date(completed_ts,'unixepoch','localtime'), IFNULL(title,'?'), IFNULL(fast_hash,''), IFNULL(cover,'') "
-            "FROM books WHERE completed=1 AND completed_ts>0 "
-            "AND strftime('%%Y',completed_ts,'unixepoch','localtime')='%04d' ORDER BY completed_ts", year);
-        if (sqlite3_prepare_v2(bsdb, fsql, -1, &stmt, nullptr) == 0 && stmt) {
-            while (sqlite3_step(stmt) == SQLITE_ROW) {
-                const char *ds = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
-                const char *ts = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 1));
-                const char *fht = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2));
-                const char *ck = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
-                int yy = 0, mm = 0, dd = 0;
-                if (bs_parse_date(ds, yy, mm, dd) && yy == year) {
-                    std::string title = ts ? ts : "?";
-                    std::string fh = fht ? fht : "";
-                    std::string ckey = ck ? ck : "";
-                    std::string key = !fh.empty() ? fh : trim_lower(title);
-                    if (year_seen_books.find(key) == year_seen_books.end()) {
-                        year_seen_books[key] = mm;
-                        int doy = bs_day_of_year(yy, mm, dd);
-                        if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
-                        char dbuf[24];
-                        std::snprintf(dbuf, sizeof(dbuf), "%s %d", kMonthShort[mm - 1], dd);
-                        g_year_books.month_books[mm - 1].push_back({0, fh, title, ckey, dbuf, 0, find_book_idx_by_id_or_title(0, title, fh)});
-                        g_year_books.total++;
-                    }
-                }
-            }
-            sqlite3_finalize(stmt);
-        }
     }
     if (bsdb) sqlite3_close(bsdb);
 
-    // Finished books in explorer-3.db (matches better-stats finished_books(), filtered by year in SQL)
+    // Finished books in explorer-3.db based on permanent books_impl.first_finished_ts
     sqlite3 *edb = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &edb, SQLITE_OPEN_READONLY, nullptr) == 0 && edb) {
         sqlite3_busy_timeout(edb, 2000);
         char esql[512];
         std::snprintf(esql, sizeof(esql),
-            "SELECT date(s.completed_ts,'unixepoch','localtime'), IFNULL(b.title,'?'), b.id, "
+            "SELECT date(b.first_finished_ts,'unixepoch','localtime'), IFNULL(b.title,'?'), b.id, "
             "IFNULL((SELECT CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32 "
             "        THEN lower(f.fast_hash) ELSE lower(hex(f.fast_hash)) END "
             "        FROM files f WHERE f.book_id=b.id AND f.fast_hash IS NOT NULL LIMIT 1),'') "
-            "FROM books_settings s JOIN books_impl b ON b.id=s.bookid "
-            "WHERE s.completed=1 AND s.completed_ts>0 "
-            "AND strftime('%%Y',s.completed_ts,'unixepoch','localtime')='%04d' ORDER BY s.completed_ts", year);
+            "FROM books_impl b "
+            "WHERE IFNULL(b.first_finished_ts, 0) > 0 "
+            "AND strftime('%%Y',b.first_finished_ts,'unixepoch','localtime')='%04d' ORDER BY b.first_finished_ts", year);
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(edb, esql, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -473,23 +524,12 @@ static void load_betterstats_year(int year) {
                 if (bs_parse_date(ds, yy, mm, dd) && yy == year) {
                     std::string title = ts ? ts : "?";
                     std::string fh = fht ? fht : "";
-                    std::string key = !fh.empty() ? fh : trim_lower(title);
-                    bool dup = false;
-                    for (int mi = 0; mi < 12; ++mi) {
-                        for (const auto &ex : g_year_books.month_books[mi]) {
-                            std::string exk = !ex.fast_hash.empty() ? ex.fast_hash : trim_lower(ex.title);
-                            if (exk == key) { dup = true; break; }
-                        }
-                        if (dup) break;
-                    }
-                    if (!dup) {
-                        int doy = bs_day_of_year(yy, mm, dd);
-                        if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
-                        char dbuf[24];
-                        std::snprintf(dbuf, sizeof(dbuf), "%s %d", kMonthShort[mm - 1], dd);
-                        g_year_books.month_books[mm - 1].push_back({bid, fh, title, "", dbuf, 0, find_book_idx_by_id_or_title(bid, title, fh)});
-                        g_year_books.total++;
-                    }
+                    int doy = bs_day_of_year(yy, mm, dd);
+                    if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
+                    char dbuf[24];
+                    std::snprintf(dbuf, sizeof(dbuf), "%s %d", kMonthShort[mm - 1], dd);
+                    g_year_books.month_books[mm - 1].push_back({bid, fh, title, "", dbuf, 0, find_book_idx_by_id_or_title(bid, title, fh)});
+                    g_year_books.total++;
                 }
             }
             sqlite3_finalize(stmt);
@@ -562,18 +602,10 @@ static void toggle_book_favorite(int idx) {
     int new_fav = bk.favorite ? 0 : 1;
     long long now_ts = static_cast<long long>(std::time(nullptr));
 
+    bool db_ok = false;
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
         sqlite3_busy_timeout(db, 3000);
-        int had_row = 0;
-        {
-            sqlite3_stmt *ck = nullptr;
-            if (sqlite3_prepare_v2(db, "SELECT 1 FROM books_settings WHERE bookid = ?1 AND profileid = 1 LIMIT 1", -1, &ck, nullptr) == 0 && ck) {
-                sqlite3_bind_int64(ck, 1, bk.id);
-                if (sqlite3_step(ck) == SQLITE_ROW) had_row = 1;
-                sqlite3_finalize(ck);
-            }
-        }
         const char *sql =
             "INSERT INTO books_settings(bookid, profileid, favorite, favorite_ts) "
             "VALUES(?1, 1, ?2, ?3) "
@@ -583,23 +615,15 @@ static void toggle_book_favorite(int idx) {
             sqlite3_bind_int64(st, 1, bk.id);
             sqlite3_bind_int(st, 2, new_fav);
             sqlite3_bind_int64(st, 3, now_ts);
-            sqlite3_step(st);
+            db_ok = (sqlite3_step(st) == SQLITE_DONE);
             sqlite3_finalize(st);
-        }
-        if (!had_row) {
-            /* PocketBook's completed_ts_insert trigger sets completed_ts=now even on favorite-only rows. */
-            sqlite3_stmt *cl = nullptr;
-            if (sqlite3_prepare_v2(db,
-                    "UPDATE books_settings SET completed_ts = NULL "
-                    "WHERE bookid = ?1 AND profileid = 1 AND IFNULL(completed, 0) = 0",
-                    -1, &cl, nullptr) == 0 && cl) {
-                sqlite3_bind_int64(cl, 1, bk.id);
-                sqlite3_step(cl);
-                sqlite3_finalize(cl);
-            }
         }
     }
     if (db) sqlite3_close(db);
+    if (!db_ok) {
+        Message(ICON_WARNING, "Database Busy", "Could not update favorite. Please try again.", 2000);
+        return;
+    }
     bk.favorite = new_fav;
     int fav_cnt = 0;
     for (const auto &b : all_books) if (b.favorite) ++fav_cnt;
@@ -617,6 +641,7 @@ static void add_book_to_collection(int idx, const std::string &raw_name) {
     BookItem &bk = all_books[idx];
     long long now_ts = static_cast<long long>(std::time(nullptr));
     long long shelf_id = -1;
+    bool db_ok = false;
 
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
@@ -631,7 +656,7 @@ static void add_book_to_collection(int idx, const std::string &raw_name) {
             if (sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 0, ts = ?1 WHERE id = ?2", -1, &st, nullptr) == 0 && st) {
                 sqlite3_bind_int64(st, 1, now_ts);
                 sqlite3_bind_int64(st, 2, shelf_id);
-                sqlite3_step(st);
+                if (sqlite3_step(st) != SQLITE_DONE) shelf_id = -1;
                 sqlite3_finalize(st);
             }
         } else {
@@ -658,12 +683,16 @@ static void add_book_to_collection(int idx, const std::string &raw_name) {
                 sqlite3_bind_int64(st, 1, shelf_id);
                 sqlite3_bind_int64(st, 2, bk.id);
                 sqlite3_bind_int64(st, 3, now_ts);
-                sqlite3_step(st);
+                db_ok = (sqlite3_step(st) == SQLITE_DONE);
                 sqlite3_finalize(st);
             }
         }
     }
     if (db) sqlite3_close(db);
+    if (!db_ok) {
+        Message(ICON_WARNING, "Database Busy", "Could not add to collection. Please try again.", 2000);
+        return;
+    }
 
     bool already = false;
     for (const auto &cn : bk.collections) {
@@ -699,6 +728,7 @@ static void toggle_book_collection(int idx, const std::string &cname) {
     }
 
     long long now_ts = static_cast<long long>(std::time(nullptr));
+    bool db_ok = false;
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
         sqlite3_busy_timeout(db, 3000);
@@ -716,12 +746,16 @@ static void toggle_book_collection(int idx, const std::string &cname) {
                 sqlite3_bind_int64(st, 1, now_ts);
                 sqlite3_bind_int64(st, 2, shelf_id);
                 sqlite3_bind_int64(st, 3, bk.id);
-                sqlite3_step(st);
+                db_ok = (sqlite3_step(st) == SQLITE_DONE);
                 sqlite3_finalize(st);
             }
         }
     }
     if (db) sqlite3_close(db);
+    if (!db_ok) {
+        Message(ICON_WARNING, "Database Busy", "Could not update collection. Please try again.", 2000);
+        return;
+    }
 
     bk.collections.erase(bk.collections.begin() + found_pos);
     std::string key = "COLLECTION: " + target_up;
@@ -735,6 +769,7 @@ static void update_category_books();
 static void delete_collection(const std::string &cname) {
     if (cname.empty()) return;
     long long now_ts = static_cast<long long>(std::time(nullptr));
+    bool db_ok = false;
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
         sqlite3_busy_timeout(db, 3000);
@@ -745,22 +780,32 @@ static void delete_collection(const std::string &cname) {
             if (sqlite3_step(st) == SQLITE_ROW) shelf_id = sqlite3_column_int64(st, 0);
             sqlite3_finalize(st);
         }
-        if (shelf_id > 0) {
+        if (shelf_id > 0 && sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == 0) {
+            bool ok1 = false, ok2 = false;
             if (sqlite3_prepare_v2(db, "UPDATE bookshelfs_books SET is_deleted = 1, ts = ?1 WHERE bookshelfid = ?2", -1, &st, nullptr) == 0 && st) {
                 sqlite3_bind_int64(st, 1, now_ts);
                 sqlite3_bind_int64(st, 2, shelf_id);
-                sqlite3_step(st);
+                ok1 = (sqlite3_step(st) == SQLITE_DONE);
                 sqlite3_finalize(st);
             }
             if (sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 1, ts = ?1 WHERE id = ?2", -1, &st, nullptr) == 0 && st) {
                 sqlite3_bind_int64(st, 1, now_ts);
                 sqlite3_bind_int64(st, 2, shelf_id);
-                sqlite3_step(st);
+                ok2 = (sqlite3_step(st) == SQLITE_DONE);
                 sqlite3_finalize(st);
+            }
+            if (ok1 && ok2 && sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) == 0) {
+                db_ok = true;
+            } else {
+                sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
             }
         }
     }
     if (db) sqlite3_close(db);
+    if (!db_ok) {
+        Message(ICON_WARNING, "Database Busy", "Could not delete collection. Please try again.", 2000);
+        return;
+    }
 
     std::string target_up = upper_str(cname);
     for (auto &bk : all_books) {

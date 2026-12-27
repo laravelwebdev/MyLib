@@ -116,22 +116,6 @@ static inline void draw_modal_frame(int x, int y, int w, int h) {
     DrawRect(x + 1, y + 1, w - 2, h - 2, BLACK);
 }
 
-static inline void draw_pagination_footer(int x, int y, int w, int h,
-                                          int cur_page, int total_pages,
-                                          const ifont *font) {
-    DrawLine(x, y, x + w, y, LGRAY);
-    int c_prev = (cur_page > 0) ? BLACK : MGRAY;
-    int c_next = (cur_page + 1 < total_pages) ? BLACK : MGRAY;
-    SetFont(font, c_prev);
-    DrawTextRect(x + 8, y + 6, 152, h - 12, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
-    SetFont(font, c_next);
-    DrawTextRect(x + w - 160, y + 6, 152, h - 12, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
-    char pbuf[48];
-    std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", cur_page + 1, total_pages);
-    SetFont(font, BLACK);
-    DrawTextRect(x + w / 2 - 120, y + 6, 240, h - 12, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
-}
-
 static inline void draw_checkbox(int x, int y, int size, bool checked) {
     if (checked) {
         FillArea(x, y, size, size, BLACK);
@@ -320,6 +304,51 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
                         // Crisp outline close "X" icon
                         on_icon = (sdf_segment(u, v, -0.25, -0.25, 0.25, 0.25) <= 0.062) ||
                                   (sdf_segment(u, v, -0.25,  0.25, 0.25, -0.25) <= 0.062);
+                    } else if (kind == 5) {
+                        // Crisp 5-point star icon for Favorite badge
+                        double ang = std::atan2(v, u) + 1.5707963267948966; // 0 at top
+                        double rad = std::sqrt(u * u + v * v);
+                        double sector = std::fmod(ang + 3.1415926535897932, 1.2566370614359172) - 0.6283185307179586;
+                        double r_star = 0.21 / std::cos(0.6283185307179586) * std::cos(0.6283185307179586) /
+                                        std::cos(std::fabs(sector) * 0.55);
+                        // Exact 5-point star via 5 triangles from center
+                        double r_out = 0.44, r_in = 0.19;
+                        bool hit_star = false;
+                        for (int k = 0; k < 5; ++k) {
+                            double a0 = -1.5707963267948966 + k * 1.2566370614359172;
+                            double a1 = a0 + 0.6283185307179586;
+                            double a2 = a0 - 0.6283185307179586;
+                            if (sdf_triangle(u, v,
+                                             0.0, 0.0,
+                                             std::cos(a0) * r_out, std::sin(a0) * r_out,
+                                             std::cos(a1) * r_in,  std::sin(a1) * r_in) <= 0.0 ||
+                                sdf_triangle(u, v,
+                                             0.0, 0.0,
+                                             std::cos(a0) * r_out, std::sin(a0) * r_out,
+                                             std::cos(a2) * r_in,  std::sin(a2) * r_in) <= 0.0) {
+                                hit_star = true;
+                                break;
+                            }
+                        }
+                        (void)rad; (void)r_star;
+                        on_icon = hit_star;
+                    } else if (kind == 6) {
+                        // Crisp outline cloud icon for Cloud-only badge
+                        auto seg_c = [&](double x1, double y1, double x2, double y2) {
+                            return sdf_segment(u, v, x1, y1, x2, y2) <= 0.052;
+                        };
+                        auto arc_c = [&](double cx0, double cy0, double cr, double a_min, double a_max) {
+                            double d0 = std::sqrt((u - cx0) * (u - cx0) + (v - cy0) * (v - cy0));
+                            if (std::fabs(d0 - cr) > 0.052) return false;
+                            double ang = std::atan2(v - cy0, u - cx0);
+                            return (ang >= a_min && ang <= a_max);
+                        };
+                        bool base_l = seg_c(-0.28, 0.22, 0.28, 0.22);
+                        bool l_puff = arc_c(-0.26, 0.07, 0.15, 1.57, 4.10) ||
+                                      arc_c(-0.26, 0.07, 0.15, -3.1416, -2.18);
+                        bool t_puff = arc_c(-0.02, -0.05, 0.22, -3.00, -0.15);
+                        bool r_puff = arc_c( 0.26,  0.06, 0.16, -1.65, 1.57);
+                        on_icon = base_l || l_puff || t_puff || r_puff;
                     }
 
                     bool is_black = false;
@@ -346,7 +375,18 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
 }
 
 static inline void draw_reload_badge(int cx, int cy, int r) {
+    DrawCircle(cx, cy, r + 2, WHITE);
     draw_circle_icon_btn(cx, cy, r, 2, false);
+}
+
+static inline void draw_favorite_badge(int cx, int cy, int r) {
+    DrawCircle(cx, cy, r + 2, WHITE);
+    draw_circle_icon_btn(cx, cy, r, 5, false);
+}
+
+static inline void draw_cloud_badge(int cx, int cy, int r) {
+    DrawCircle(cx, cy, r + 2, WHITE);
+    draw_circle_icon_btn(cx, cy, r, 6, false);
 }
 
 #endif /* MYLIB_UI_PRIMITIVES_H */
