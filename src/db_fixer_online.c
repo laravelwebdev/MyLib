@@ -1446,7 +1446,10 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END, "
             "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)), "
             "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)), "
-            "  completed_ts = MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)), "
+            "  completed_ts = CASE"
+            "    WHEN IFNULL(books.completed_ts,0) > 0 AND IFNULL(excluded.completed_ts,0) > 0"
+            "      THEN MIN(books.completed_ts, excluded.completed_ts)"
+            "    ELSE MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)) END, "
             "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));";
 
         r_ok = merge_redis_json_into_readstat(sdb, r_resp, merge_retired_sql);
@@ -1477,7 +1480,10 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END,"
             "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)),"
             "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)),"
-            "  completed_ts = MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)),"
+            "  completed_ts = CASE"
+            "    WHEN IFNULL(books.completed_ts,0) > 0 AND IFNULL(excluded.completed_ts,0) > 0"
+            "      THEN MIN(books.completed_ts, excluded.completed_ts)"
+            "    ELSE MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)) END,"
             "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));"
             "DELETE FROM books WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);"
             "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered)"
@@ -1960,7 +1966,10 @@ static int restore_progress_from_readstat(sqlite3 *db)
             "  cpage = excluded.cpage,"
             "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books_settings.npage END,"
             "  completed = MAX(IFNULL(books_settings.completed,0), excluded.completed),"
-            "  completed_ts = MAX(IFNULL(books_settings.completed_ts,0), excluded.completed_ts),"
+            "  completed_ts = CASE"
+            "    WHEN IFNULL(books_settings.completed_ts,0) > 0 AND IFNULL(excluded.completed_ts,0) > 0"
+            "      THEN MIN(books_settings.completed_ts, excluded.completed_ts)"
+            "    ELSE MAX(IFNULL(books_settings.completed_ts,0), IFNULL(excluded.completed_ts,0)) END,"
             "  position_ts = excluded.position_ts"
             " WHERE (IFNULL(books_settings.opentime,0) = 0 AND IFNULL(books_settings.position_ts,0) = 0 AND IFNULL(books_settings.cpage,0) = 0 AND IFNULL(books_settings.completed,0) = 0)"
             "    OR excluded.position_ts > IFNULL(books_settings.position_ts,0)";
@@ -2022,7 +2031,8 @@ static int restore_progress_from_readstat(sqlite3 *db)
                     /* Restore real historical completed_ts (PocketBook's completed_ts_insert/update
                        triggers overwrite it with strftime('%s','now') on INSERT or completed change). */
                     if (orig_completed == 1) {
-                        long long want_cts = (old_completed == 1 && old_cts > orig_cts) ? old_cts : orig_cts;
+                        long long want_cts = (old_completed == 1 && old_cts > 0 && (orig_cts <= 0 || old_cts < orig_cts))
+                            ? old_cts : orig_cts;
                         if (want_cts > 0 && fix_cts) {
                             sqlite3_reset(fix_cts);
                             sqlite3_bind_int64(fix_cts, 1, target_id);
@@ -2035,6 +2045,13 @@ static int restore_progress_from_readstat(sqlite3 *db)
                         sqlite3_step(clr_cts);
                     }
                     restored++;
+                } else if (orig_completed == 1 && orig_cts > 0 && old_completed == 1 && old_cts > orig_cts && fix_cts) {
+                    /* Pull explorer-3.db back to the earlier historical completed_ts from readstat.db
+                       if PocketBook's reader bumped completed_ts when re-opening a finished book. */
+                    sqlite3_reset(fix_cts);
+                    sqlite3_bind_int64(fix_cts, 1, target_id);
+                    sqlite3_bind_int64(fix_cts, 2, orig_cts);
+                    sqlite3_step(fix_cts);
                 }
             }
             sqlite3_finalize(up);
@@ -2945,7 +2962,10 @@ int bs_apply_book_file_update(const char *explorer_path,
                         "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END,"
                         "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)),"
                         "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)),"
-                        "  completed_ts = MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)),"
+                        "  completed_ts = CASE"
+            "    WHEN IFNULL(books.completed_ts,0) > 0 AND IFNULL(excluded.completed_ts,0) > 0"
+            "      THEN MIN(books.completed_ts, excluded.completed_ts)"
+            "    ELSE MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)) END,"
                         "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0))",
                         -1, &rst, NULL) == SQLITE_OK) {
                     sqlite3_bind_text(rst, 1, new_low, 32, SQLITE_TRANSIENT);

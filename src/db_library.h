@@ -415,6 +415,7 @@ static void load_betterstats_year(int year) {
             sqlite3_finalize(stmt);
         }
         // Finished books saved in readstat.db (filtered directly by year in SQL)
+        std::unordered_map<std::string, int> year_seen_books;
         char fsql[256];
         std::snprintf(fsql, sizeof(fsql),
             "SELECT date(completed_ts,'unixepoch','localtime'), IFNULL(title,'?'), IFNULL(fast_hash,''), IFNULL(cover,'') "
@@ -428,18 +429,14 @@ static void load_betterstats_year(int year) {
                 const char *ck = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
                 int yy = 0, mm = 0, dd = 0;
                 if (bs_parse_date(ds, yy, mm, dd) && yy == year) {
-                    int doy = bs_day_of_year(yy, mm, dd);
-                    if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
                     std::string title = ts ? ts : "?";
                     std::string fh = fht ? fht : "";
                     std::string ckey = ck ? ck : "";
                     std::string key = !fh.empty() ? fh : trim_lower(title);
-                    bool dup = false;
-                    for (const auto &ex : g_year_books.month_books[mm - 1]) {
-                        std::string exk = !ex.fast_hash.empty() ? ex.fast_hash : trim_lower(ex.title);
-                        if (exk == key) { dup = true; break; }
-                    }
-                    if (!dup) {
+                    if (year_seen_books.find(key) == year_seen_books.end()) {
+                        year_seen_books[key] = mm;
+                        int doy = bs_day_of_year(yy, mm, dd);
+                        if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
                         char dbuf[24];
                         std::snprintf(dbuf, sizeof(dbuf), "%s %d", kMonthShort[mm - 1], dd);
                         g_year_books.month_books[mm - 1].push_back({0, fh, title, ckey, dbuf, 0, find_book_idx_by_id_or_title(0, title, fh)});
@@ -474,17 +471,20 @@ static void load_betterstats_year(int year) {
                 const char *fht = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 3));
                 int yy = 0, mm = 0, dd = 0;
                 if (bs_parse_date(ds, yy, mm, dd) && yy == year) {
-                    int doy = bs_day_of_year(yy, mm, dd);
-                    if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
                     std::string title = ts ? ts : "?";
                     std::string fh = fht ? fht : "";
                     std::string key = !fh.empty() ? fh : trim_lower(title);
                     bool dup = false;
-                    for (const auto &ex : g_year_books.month_books[mm - 1]) {
-                        std::string exk = !ex.fast_hash.empty() ? ex.fast_hash : trim_lower(ex.title);
-                        if (exk == key) { dup = true; break; }
+                    for (int mi = 0; mi < 12; ++mi) {
+                        for (const auto &ex : g_year_books.month_books[mi]) {
+                            std::string exk = !ex.fast_hash.empty() ? ex.fast_hash : trim_lower(ex.title);
+                            if (exk == key) { dup = true; break; }
+                        }
+                        if (dup) break;
                     }
                     if (!dup) {
+                        int doy = bs_day_of_year(yy, mm, dd);
+                        if (doy >= 1 && doy <= g_year_stats.days) g_year_stats.heat[doy - 1] = 2;
                         char dbuf[24];
                         std::snprintf(dbuf, sizeof(dbuf), "%s %d", kMonthShort[mm - 1], dd);
                         g_year_books.month_books[mm - 1].push_back({bid, fh, title, "", dbuf, 0, find_book_idx_by_id_or_title(bid, title, fh)});
