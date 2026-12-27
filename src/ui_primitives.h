@@ -116,22 +116,6 @@ static inline void draw_modal_frame(int x, int y, int w, int h) {
     DrawRect(x + 1, y + 1, w - 2, h - 2, BLACK);
 }
 
-static inline void draw_pagination_footer(int x, int y, int w, int h,
-                                          int cur_page, int total_pages,
-                                          const ifont *font) {
-    DrawLine(x, y, x + w, y, LGRAY);
-    int c_prev = (cur_page > 0) ? BLACK : MGRAY;
-    int c_next = (cur_page + 1 < total_pages) ? BLACK : MGRAY;
-    SetFont(font, c_prev);
-    DrawTextRect(x + 8, y + 6, 152, h - 12, "<  Prev", ALIGN_LEFT | VALIGN_MIDDLE);
-    SetFont(font, c_next);
-    DrawTextRect(x + w - 160, y + 6, 152, h - 12, "Next  >", ALIGN_RIGHT | VALIGN_MIDDLE);
-    char pbuf[48];
-    std::snprintf(pbuf, sizeof(pbuf), "Page %d of %d", cur_page + 1, total_pages);
-    SetFont(font, BLACK);
-    DrawTextRect(x + w / 2 - 120, y + 6, 240, h - 12, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
-}
-
 static inline void draw_checkbox(int x, int y, int size, bool checked) {
     if (checked) {
         FillArea(x, y, size, size, BLACK);
@@ -320,6 +304,10 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
                         // Crisp outline close "X" icon
                         on_icon = (sdf_segment(u, v, -0.25, -0.25, 0.25, 0.25) <= 0.062) ||
                                   (sdf_segment(u, v, -0.25,  0.25, 0.25, -0.25) <= 0.062);
+                    } else if (kind == 5) {
+                        // Crisp checkmark icon for Finished badge
+                        on_icon = (sdf_segment(u, v, -0.34, 0.02, -0.10, 0.28) <= 0.085) ||
+                                  (sdf_segment(u, v, -0.10, 0.28,  0.36, -0.26) <= 0.085);
                     }
 
                     bool is_black = false;
@@ -347,6 +335,11 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
 
 static inline void draw_reload_badge(int cx, int cy, int r) {
     draw_circle_icon_btn(cx, cy, r, 2, false);
+}
+
+static inline void draw_finished_badge(int cx, int cy, int r) {
+    DrawCircle(cx, cy, r + 2, WHITE);
+    draw_circle_icon_btn(cx, cy, r, 5, true);
 }
 
 #endif /* MYLIB_UI_PRIMITIVES_H */

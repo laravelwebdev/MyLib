@@ -9,7 +9,7 @@ PB_LIBS     ?= /tmp/pb-libs
 STB_DIR     ?= /tmp/stb
 
 INCLUDES := -Isrc -I$(SDK_LOCAL)/include -I$(STB_DIR)
-LDFLAGS  := -L$(SDK_LOCAL)/lib -L$(PB_LIBS) -linkview -lsqlite3 -ldl -lm \
+LDFLAGS  := -L$(SDK_LOCAL)/lib -L$(PB_LIBS) -linkview -lsqlite3 -lpthread -ldl -lm \
             -Wl,--allow-shlib-undefined -Wl,-rpath,/ebrmain/lib
 
 OBJS := db_fixer_online.o mylib_tracker.o

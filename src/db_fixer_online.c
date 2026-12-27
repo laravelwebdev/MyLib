@@ -467,6 +467,15 @@ static size_t curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata
     return total;
 }
 
+static int is_sync_cancelled(void);
+
+static int sync_xferinfo_cb(void *p, long long dltotal, long long dlnow,
+                            long long ultotal, long long ulnow)
+{
+    (void)p; (void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+    return is_sync_cancelled() ? 1 : 0;
+}
+
 static char *upstash_post_cmd(const char *url, const char *token, const char *post_body)
 {
     /* Minimal libcurl ABI constants (stable across curl 7.x / 8.x). */
@@ -475,7 +484,10 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
         OPT_URL = 10002,
         OPT_POSTFIELDS = 10015,
         OPT_HTTPHEADER = 10023,
+        OPT_XFERINFODATA = 10057,
         OPT_WRITEFUNCTION = 20011,
+        OPT_XFERINFOFUNCTION = 20219,
+        OPT_NOPROGRESS = 43,
         OPT_POST = 47,
         OPT_TIMEOUT = 13,
         OPT_CONNECTTIMEOUT = 78,
@@ -534,6 +546,9 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
     easy_setopt(curl, OPT_TIMEOUT, 60L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    easy_setopt(curl, OPT_NOPROGRESS, 0L);
+    easy_setopt(curl, OPT_XFERINFOFUNCTION, sync_xferinfo_cb);
+    easy_setopt(curl, OPT_XFERINFODATA, NULL);
 
     int res = easy_perform(curl);
     slist_free(headers);
@@ -550,7 +565,7 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
 static char *fetch_upstash_hgetall(const char *url, const char *token)
 {
     char *resp = upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
-    if (!resp) {
+    if (!resp && !is_sync_cancelled()) {
         resp = upstash_post_cmd(url, token, "[\"HGETALL\",\"books\"]");
     }
     return resp;
@@ -1609,6 +1624,9 @@ static void sync_explorer_state_with_redis(const char *explorer_path,
 
     char *push_cmd = NULL;
     if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        if (!table_has_column(db, "books_impl", "first_finished_ts")) {
+            sqlite3_exec(db, "ALTER TABLE books_impl ADD COLUMN first_finished_ts INTEGER NOT NULL DEFAULT 0", NULL, NULL, NULL);
+        }
         sqlite3_stmt *find_b = NULL;
         sqlite3_stmt *has_bs = NULL;
         sqlite3_stmt *clr_cts = NULL;
@@ -1783,6 +1801,36 @@ static void sync_explorer_state_with_redis(const char *explorer_path,
             if (is) sqlite3_finalize(is);
             if (us) sqlite3_finalize(us);
             if (ub) sqlite3_finalize(ub);
+
+            /* 4. Merge permanent first_finished_ts (earliest valid ts > 0 wins) */
+            sqlite3_stmt *ufin = NULL;
+            js = NULL;
+            if (sqlite3_prepare_v2(db,
+                    "SELECT lower(IFNULL(json_extract(value,'$.fh'),'')),"
+                    " IFNULL(json_extract(value,'$.ts'),0)"
+                    " FROM json_each(?1, '$.fin')", -1, &js, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db,
+                    "UPDATE books_impl SET first_finished_ts = ?2"
+                    " WHERE id = ?1 AND (IFNULL(first_finished_ts,0) = 0 OR ?2 < first_finished_ts)",
+                    -1, &ufin, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(js, 1, state_json, -1, SQLITE_TRANSIENT);
+                while (sqlite3_step(js) == SQLITE_ROW) {
+                    const char *fh = (const char *)sqlite3_column_text(js, 0);
+                    long long ts = sqlite3_column_int64(js, 1);
+                    unsigned char hblob[16];
+                    if (!fh || ts <= 0 || !parse_hex_blob16(fh, hblob)) continue;
+                    sqlite3_reset(find_b);
+                    sqlite3_bind_blob(find_b, 1, hblob, 16, SQLITE_TRANSIENT);
+                    if (sqlite3_step(find_b) != SQLITE_ROW) continue;
+                    long long bid = sqlite3_column_int64(find_b, 0);
+                    sqlite3_reset(ufin);
+                    sqlite3_bind_int64(ufin, 1, bid);
+                    sqlite3_bind_int64(ufin, 2, ts);
+                    sqlite3_step(ufin);
+                }
+            }
+            if (js) sqlite3_finalize(js);
+            if (ufin) sqlite3_finalize(ufin);
         }
 
         if (clr_cts) sqlite3_finalize(clr_cts);
@@ -1812,9 +1860,35 @@ static void sync_explorer_state_with_redis(const char *explorer_path,
             "   JOIN bookshelfs sh ON sh.id = sb.bookshelfid"
             "   JOIN books_fast_hashes bh ON bh.book_id = sb.bookid AND typeof(bh.fast_hash) = 'blob' AND length(bh.fast_hash) = 16"
             "   WHERE length(IFNULL(sh.name,'')) > 0 AND MAX(IFNULL(sb.ts,0), IFNULL(sh.ts,0)) > 0"
+            " )), json('[]')),"
+            " 'fin', IFNULL((SELECT json_group_array(json_object('fh', fh, 'ts', ts)) FROM ("
+            "   SELECT lower(hex(bh.fast_hash)) AS fh, IFNULL(b.first_finished_ts,0) AS ts"
+            "   FROM books_impl b"
+            "   JOIN books_fast_hashes bh ON bh.book_id = b.id AND typeof(bh.fast_hash) = 'blob' AND length(bh.fast_hash) = 16"
+            "   WHERE IFNULL(b.first_finished_ts,0) > 0"
             " )), json('[]'))"
             ");";
-        push_readstat_table_to_redis_cmd(db, url, token, "mylib:explorer:state", export_sql, &push_cmd);
+        {
+            sqlite3_stmt *est = NULL;
+            if (sqlite3_prepare_v2(db, export_sql, -1, &est, NULL) == SQLITE_OK && est) {
+                if (sqlite3_step(est) == SQLITE_ROW && sqlite3_column_type(est, 0) == SQLITE_TEXT) {
+                    const char *snap = (const char *)sqlite3_column_text(est, 0);
+                    if (snap && (!state_json || strcmp(snap, state_json) != 0)) {
+                        sqlite3_stmt *cst = NULL;
+                        if (sqlite3_prepare_v2(db, "SELECT json_array('SET', ?1, ?2)", -1, &cst, NULL) == SQLITE_OK && cst) {
+                            sqlite3_bind_text(cst, 1, "mylib:explorer:state", -1, SQLITE_TRANSIENT);
+                            sqlite3_bind_text(cst, 2, snap, -1, SQLITE_TRANSIENT);
+                            if (sqlite3_step(cst) == SQLITE_ROW) {
+                                const char *c = (const char *)sqlite3_column_text(cst, 0);
+                                if (c) push_cmd = strdup(c);
+                            }
+                            sqlite3_finalize(cst);
+                        }
+                    }
+                }
+                sqlite3_finalize(est);
+            }
+        }
 
         if (sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
             sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
@@ -2066,26 +2140,27 @@ static int restore_progress_from_readstat(sqlite3 *db)
     return restored;
 }
 
-int bs_ensure_explorer_triggers(const char *explorer_path)
+int bs_ensure_first_finished(const char *explorer_path)
 {
     if (!explorer_path || !*explorer_path) return -1;
 
-    /* Fast READONLY check: 0 flash writes & minimal lock if already installed. */
+    /* Fast READONLY check: 0 flash writes once column + 2 triggers are installed. */
     sqlite3 *rdb = NULL;
+    int has_col = 0;
     int trig_count = 0;
     if (sqlite3_open_v2(explorer_path, &rdb, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !rdb) {
         if (rdb) sqlite3_close(rdb);
         return -1;
     }
     sqlite3_busy_timeout(rdb, 1000);
+    has_col = table_has_column(rdb, "books_impl", "first_finished_ts");
     {
         sqlite3_stmt *st = NULL;
         const char *csql =
             "SELECT COUNT(*) FROM sqlite_master "
             "WHERE type = 'trigger' AND name IN ("
-            "  'tr_mylib_mark_read_upd',"
-            "  'tr_mylib_mark_read_ins',"
-            "  'tr_mylib_mark_unread');";
+            "  'tr_mylib_first_finished_ins',"
+            "  'tr_mylib_first_finished_upd');";
         if (sqlite3_prepare_v2(rdb, csql, -1, &st, NULL) == SQLITE_OK && st) {
             if (sqlite3_step(st) == SQLITE_ROW) {
                 trig_count = sqlite3_column_int(st, 0);
@@ -2094,14 +2169,7 @@ int bs_ensure_explorer_triggers(const char *explorer_path)
         }
     }
     sqlite3_close(rdb);
-    if (trig_count >= 3) return 0;
-
-    /* Install triggers once (self-heals after DB reset or firmware table rebuild). */
-    char bak[1024];
-    int bn = snprintf(bak, sizeof(bak), "%s.mylib-tr-bak", explorer_path);
-    if (bn < 0 || (size_t)bn >= sizeof(bak) || !copy_file_atomic(explorer_path, bak)) {
-        return -1;
-    }
+    if (has_col && trig_count >= 2) return 0;
 
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
@@ -2110,46 +2178,43 @@ int bs_ensure_explorer_triggers(const char *explorer_path)
     }
     sqlite3_busy_timeout(db, 3000);
 
-    const char *tr_sql =
-        "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_read_upd "
-        "AFTER UPDATE OF completed ON books_settings "
-        "WHEN IFNULL(NEW.completed, 0) = 1 "
-        " AND (IFNULL(NEW.npage, 0) <= 0 OR IFNULL(NEW.cpage, 0) < NEW.npage) "
-        "BEGIN "
-        "  UPDATE books_settings "
-        "  SET npage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END, "
-        "      cpage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END "
-        "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
-        "END; "
-        "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_read_ins "
-        "AFTER INSERT ON books_settings "
-        "WHEN IFNULL(NEW.completed, 0) = 1 "
-        " AND (IFNULL(NEW.npage, 0) <= 0 OR IFNULL(NEW.cpage, 0) < NEW.npage) "
-        "BEGIN "
-        "  UPDATE books_settings "
-        "  SET npage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END, "
-        "      cpage = CASE WHEN IFNULL(NEW.npage, 0) > 0 THEN NEW.npage ELSE 100 END "
-        "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
-        "END; "
-        "CREATE TRIGGER IF NOT EXISTS tr_mylib_mark_unread "
-        "AFTER UPDATE OF completed ON books_settings "
-        "WHEN IFNULL(OLD.completed, 0) = 1 AND IFNULL(NEW.completed, 0) = 0 "
-        " AND IFNULL(NEW.position, '') = IFNULL(OLD.position, '') "
-        " AND IFNULL(NEW.opentime, 0) = IFNULL(OLD.opentime, 0) "
-        " AND IFNULL(NEW.cpage, 0) = IFNULL(OLD.cpage, 0) "
-        "BEGIN "
-        "  UPDATE books_settings "
-        "  SET cpage = 0 "
-        "  WHERE bookid = NEW.bookid AND profileid = NEW.profileid; "
-        "END; "
-        "UPDATE books_settings SET cpage = npage "
-        "WHERE completed = 1 AND npage > 0 AND IFNULL(cpage, 0) < npage; "
-        "UPDATE books_settings SET npage = 100, cpage = 100 "
-        "WHERE completed = 1 AND IFNULL(npage, 0) <= 0;";
-
     int ok = 0;
     if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
-        if (sqlite3_exec(db, tr_sql, NULL, NULL, NULL) == SQLITE_OK &&
+        int col_ok = has_col || (sqlite3_exec(db,
+            "ALTER TABLE books_impl ADD COLUMN first_finished_ts INTEGER NOT NULL DEFAULT 0;",
+            NULL, NULL, NULL) == SQLITE_OK);
+        const char *tr_sql =
+            "CREATE TRIGGER IF NOT EXISTS tr_mylib_first_finished_ins "
+            "AFTER INSERT ON books_settings "
+            "WHEN IFNULL(NEW.completed, 0) = 1 "
+            "BEGIN "
+            "  UPDATE books_impl "
+            "  SET first_finished_ts = CASE "
+            "    WHEN IFNULL(NEW.completed_ts, 0) > 0 THEN NEW.completed_ts "
+            "    ELSE strftime('%s', 'now') END "
+            "  WHERE id = NEW.bookid AND IFNULL(first_finished_ts, 0) = 0; "
+            "END; "
+            "CREATE TRIGGER IF NOT EXISTS tr_mylib_first_finished_upd "
+            "AFTER UPDATE OF completed ON books_settings "
+            "WHEN IFNULL(NEW.completed, 0) = 1 "
+            "BEGIN "
+            "  UPDATE books_impl "
+            "  SET first_finished_ts = CASE "
+            "    WHEN IFNULL(NEW.completed_ts, 0) > 0 THEN NEW.completed_ts "
+            "    ELSE strftime('%s', 'now') END "
+            "  WHERE id = NEW.bookid AND IFNULL(first_finished_ts, 0) = 0; "
+            "END; "
+            "UPDATE books_impl "
+            "SET first_finished_ts = COALESCE(("
+            "  SELECT CASE WHEN IFNULL(s.completed_ts, 0) > 0 THEN s.completed_ts ELSE strftime('%s', 'now') END "
+            "  FROM books_settings s "
+            "  WHERE s.bookid = books_impl.id AND IFNULL(s.completed, 0) = 1 "
+            "  ORDER BY s.profileid LIMIT 1"
+            "), 0) "
+            "WHERE IFNULL(first_finished_ts, 0) = 0 "
+            "  AND EXISTS (SELECT 1 FROM books_settings s WHERE s.bookid = books_impl.id AND IFNULL(s.completed, 0) = 1);";
+        if (col_ok &&
+            sqlite3_exec(db, tr_sql, NULL, NULL, NULL) == SQLITE_OK &&
             sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
             ok = 1;
         } else {
@@ -2353,14 +2418,6 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     return 0;
 }
 
-int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
-                         const char *storage_root, bs_db_fix_progress_cb cb,
-                         bs_db_fix_result *out)
-{
-    return bs_db_fix_run_with_flags(explorer_path, config_path, storage_root,
-                                    BS_SYNC_FLAG_ALL, cb, out);
-}
-
 static int download_url_to_file_ex(void *curl,
                                    int (*easy_setopt)(void *, int, ...),
                                    int (*easy_perform)(void *),
@@ -2370,7 +2427,10 @@ static int download_url_to_file_ex(void *curl,
     enum {
         OPT_WRITEDATA = 10001,
         OPT_URL = 10002,
+        OPT_XFERINFODATA = 10057,
         OPT_WRITEFUNCTION = 20011,
+        OPT_XFERINFOFUNCTION = 20219,
+        OPT_NOPROGRESS = 43,
         OPT_FOLLOWLOCATION = 52,
         OPT_TIMEOUT = 13,
         OPT_CONNECTTIMEOUT = 78,
@@ -2391,6 +2451,9 @@ static int download_url_to_file_ex(void *curl,
     easy_setopt(curl, OPT_TIMEOUT, 12L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    easy_setopt(curl, OPT_NOPROGRESS, 0L);
+    easy_setopt(curl, OPT_XFERINFOFUNCTION, sync_xferinfo_cb);
+    easy_setopt(curl, OPT_XFERINFODATA, NULL);
 
     int res = easy_perform(curl);
 
@@ -2924,22 +2987,6 @@ int bs_apply_book_file_update(const char *explorer_path,
             sqlite3_step(st);
             sqlite3_finalize(st);
         }
-        /* Reset reading position when fast_hash changed (e.g. PDF replaced with EPUB) to prevent reader crash */
-        if (old_hash && strlen(old_hash) == 32) {
-            int hash_changed = 0;
-            for (int hi = 0; hi < 32; ++hi) {
-                if (tolower((unsigned char)old_hash[hi]) != new_low[hi]) {
-                    hash_changed = 1;
-                    break;
-                }
-            }
-            if (hash_changed &&
-                sqlite3_prepare_v2(db, "UPDATE books_settings SET position = NULL WHERE bookid = ?1", -1, &st, NULL) == SQLITE_OK) {
-                sqlite3_bind_int64(st, 1, book_id);
-                sqlite3_step(st);
-                sqlite3_finalize(st);
-            }
-        }
         sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
     }
     sqlite3_close(db);
@@ -3176,485 +3223,3 @@ int bs_register_local_book_file(const char *explorer_path,
     return 0;
 }
 
-/* ─── End-of-book position calculator (PDF #pdfloc / EPUB #epubcfi) ─────── */
-
-static int xml_is_tag_match(const char *p, const char *end, const char *local_name, int is_close)
-{
-    if (p >= end || *p != '<') return 0;
-    p++;
-    if (is_close) {
-        if (p >= end || *p != '/') return 0;
-        p++;
-    }
-    const char *start = p;
-    while (p < end && (isalnum((unsigned char)*p) || *p == '_' || *p == '-' || *p == '.' || *p == ':'))
-        p++;
-    if (p == start) return 0;
-    /* Strip optional XML namespace prefix (e.g. opf:spine -> spine) */
-    const char *name = start;
-    for (const char *q = start; q < p; ++q) {
-        if (*q == ':') name = q + 1;
-    }
-    size_t nlen = strlen(local_name);
-    if ((size_t)(p - name) != nlen || strncasecmp(name, local_name, nlen) != 0)
-        return 0;
-    if (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '>' || *p == '/'))
-        return 1;
-    return 0;
-}
-
-static int epub_count_spine_items(const char *epub_path)
-{
-    if (!epub_path || !*epub_path) return 0;
-
-    void *lib = dlopen("libinkview.so", RTLD_LAZY);
-    if (!lib) return 0;
-
-    typedef void *(*unzOpen_fn)(const char *);
-    typedef int (*unzClose_fn)(void *);
-    typedef int (*unzLocateFile_fn)(void *, const char *, int);
-    typedef int (*unzOpenCurrentFile_fn)(void *);
-    typedef int (*unzCloseCurrentFile_fn)(void *);
-    typedef int (*unzReadCurrentFile_fn)(void *, void *, unsigned);
-
-    unzOpen_fn fn_open = (unzOpen_fn)dlsym(lib, "unzOpen");
-    unzClose_fn fn_close = (unzClose_fn)dlsym(lib, "unzClose");
-    unzLocateFile_fn fn_locate = (unzLocateFile_fn)dlsym(lib, "unzLocateFile");
-    unzOpenCurrentFile_fn fn_open_cur = (unzOpenCurrentFile_fn)dlsym(lib, "unzOpenCurrentFile");
-    unzCloseCurrentFile_fn fn_close_cur = (unzCloseCurrentFile_fn)dlsym(lib, "unzCloseCurrentFile");
-    unzReadCurrentFile_fn fn_read_cur = (unzReadCurrentFile_fn)dlsym(lib, "unzReadCurrentFile");
-    if (!fn_open || !fn_close || !fn_locate || !fn_open_cur || !fn_close_cur || !fn_read_cur) {
-        dlclose(lib);
-        return 0;
-    }
-
-    void *uf = fn_open(epub_path);
-    if (!uf) {
-        dlclose(lib);
-        return 0;
-    }
-
-    int spine_count = 0;
-    char *cxml = NULL;
-    char *opf = NULL;
-
-    /* 1. Read META-INF/container.xml to locate the OPF package document */
-    if (fn_locate(uf, "META-INF/container.xml", 2) == 0 && fn_open_cur(uf) == 0) {
-        const size_t max_c = 65536;
-        cxml = (char *)malloc(max_c + 1);
-        if (cxml) {
-            size_t total = 0;
-            int n;
-            while (total < max_c && (n = fn_read_cur(uf, cxml + total, (unsigned)(max_c - total))) > 0) {
-                total += (size_t)n;
-            }
-            cxml[total] = '\0';
-        }
-        fn_close_cur(uf);
-    }
-
-    char opf_path[512] = "";
-    if (cxml) {
-        const char *fp = strstr(cxml, "full-path=");
-        if (fp) {
-            fp += 10;
-            char q = (*fp == '"' || *fp == '\'') ? *fp++ : 0;
-            if (q) {
-                size_t oi = 0;
-                while (*fp && *fp != q && oi + 1 < sizeof(opf_path)) {
-                    opf_path[oi++] = *fp++;
-                }
-                opf_path[oi] = '\0';
-            }
-        }
-        free(cxml);
-        cxml = NULL;
-    }
-
-    /* 2. Read OPF and count <itemref> elements inside <spine>...</spine> */
-    if (opf_path[0] && fn_locate(uf, opf_path, 2) == 0 && fn_open_cur(uf) == 0) {
-        size_t cap = 65536;
-        const size_t max_opf = 2U * 1024U * 1024U;
-        opf = (char *)malloc(cap + 1);
-        size_t total = 0;
-        if (opf) {
-            int n;
-            while (total < max_opf) {
-                if (total + 16384 > cap) {
-                    size_t ncap = cap * 2;
-                    if (ncap > max_opf) ncap = max_opf;
-                    char *np = (char *)realloc(opf, ncap + 1);
-                    if (!np) break;
-                    opf = np;
-                    cap = ncap;
-                }
-                n = fn_read_cur(uf, opf + total, (unsigned)(cap - total));
-                if (n <= 0) break;
-                total += (size_t)n;
-            }
-            opf[total] = '\0';
-
-            const char *end = opf + total;
-            const char *spine_start = NULL;
-            const char *spine_end = end;
-            for (const char *p = opf; p < end; ++p) {
-                if (*p == '<' && xml_is_tag_match(p, end, "spine", 0)) {
-                    spine_start = strchr(p, '>');
-                    if (spine_start) spine_start++;
-                    break;
-                }
-            }
-            if (spine_start) {
-                for (const char *p = spine_start; p < end; ++p) {
-                    if (*p == '<' && xml_is_tag_match(p, end, "spine", 1)) {
-                        spine_end = p;
-                        break;
-                    }
-                }
-                for (const char *p = spine_start; p < spine_end; ++p) {
-                    if (*p == '<' && xml_is_tag_match(p, spine_end, "itemref", 0)) {
-                        spine_count++;
-                    }
-                }
-            }
-            free(opf);
-        }
-        fn_close_cur(uf);
-    }
-
-    fn_close(uf);
-    dlclose(lib);
-    return spine_count;
-}
-
-static int pdf_parse_count_near(const char *buf, size_t len, size_t pos)
-{
-    /* Search within the enclosing << ... >> (respecting nesting, up to +/- 32 KB) for /Count <N> */
-    size_t min_start = (pos > 32768) ? (pos - 32768) : 0;
-    size_t max_end = (pos + 32768 < len) ? (pos + 32768) : len;
-    size_t start = min_start;
-    int depth = 0;
-    for (size_t i = pos; i > min_start + 1; --i) {
-        if (buf[i - 2] == '>' && buf[i - 1] == '>') {
-            depth++;
-            --i;
-        } else if (buf[i - 2] == '<' && buf[i - 1] == '<') {
-            if (depth == 0) {
-                start = i;
-                break;
-            }
-            depth--;
-            --i;
-        }
-    }
-    size_t end = max_end;
-    depth = 0;
-    for (size_t i = pos; i + 1 < max_end; ++i) {
-        if (buf[i] == '<' && buf[i + 1] == '<') {
-            depth++;
-            ++i;
-        } else if (buf[i] == '>' && buf[i + 1] == '>') {
-            if (depth == 0) {
-                end = i;
-                break;
-            }
-            depth--;
-            ++i;
-        }
-    }
-    int best = 0;
-    for (size_t i = start; i + 7 < end; ++i) {
-        if (memcmp(buf + i, "/Count", 6) == 0 &&
-            (buf[i + 6] == ' ' || buf[i + 6] == '\t' || buf[i + 6] == '\r' || buf[i + 6] == '\n')) {
-            size_t j = i + 6;
-            while (j < end && (buf[j] == ' ' || buf[j] == '\t' || buf[j] == '\r' || buf[j] == '\n'))
-                j++;
-            int val = 0;
-            size_t dstart = j;
-            while (j < end && isdigit((unsigned char)buf[j]) && val < 100000) {
-                val = val * 10 + (buf[j] - '0');
-                j++;
-            }
-            if (j > dstart && val > best) best = val;
-        }
-    }
-    return best;
-}
-
-static int pdf_count_pages(const char *pdf_path)
-{
-    if (!pdf_path || !*pdf_path) return 0;
-    FILE *fp = fopen(pdf_path, "rb");
-    if (!fp) return 0;
-
-    const size_t chunk = 65536;
-    const size_t overlap = 32768;
-    char *buf = (char *)malloc(chunk + overlap);
-    if (!buf) {
-        fclose(fp);
-        return 0;
-    }
-
-    int max_pages = 0;
-    size_t carry = 0;
-    for (;;) {
-        size_t n = fread(buf + carry, 1, chunk, fp);
-        size_t total = carry + n;
-        if (total < 12) break;
-
-        for (size_t i = 0; i + 11 < total; ++i) {
-            if (buf[i] == '/' && memcmp(buf + i, "/Type", 5) == 0) {
-                size_t j = i + 5;
-                while (j < total && (buf[j] == ' ' || buf[j] == '\t' || buf[j] == '\r' || buf[j] == '\n'))
-                    j++;
-                if (j + 6 <= total && memcmp(buf + j, "/Pages", 6) == 0) {
-                    char next = (j + 6 < total) ? buf[j + 6] : ' ';
-                    if (!isalnum((unsigned char)next) && next != '_') {
-                        int c = pdf_parse_count_near(buf, total, j);
-                        if (c > max_pages) max_pages = c;
-                    }
-                }
-            }
-        }
-
-        if (n < chunk) break;
-        carry = (total > overlap) ? overlap : total;
-        memmove(buf, buf + total - carry, carry);
-    }
-
-    free(buf);
-    fclose(fp);
-    return max_pages;
-}
-
-int bs_compute_end_position(const char *path,
-                            const char *ext,
-                            int npage,
-                            char *out,
-                            int out_sz)
-{
-    if (!out || out_sz < 32) return -1;
-    out[0] = '\0';
-
-    char low_ext[16] = "";
-    if (ext && *ext) {
-        size_t i = 0;
-        while (ext[i] && i + 1 < sizeof(low_ext)) {
-            low_ext[i] = (char)tolower((unsigned char)ext[i]);
-            i++;
-        }
-        low_ext[i] = '\0';
-    } else if (path && *path) {
-        const char *dot = strrchr(path, '.');
-        if (dot && dot[1]) {
-            size_t i = 0;
-            while (dot[1 + i] && i + 1 < sizeof(low_ext)) {
-                low_ext[i] = (char)tolower((unsigned char)dot[1 + i]);
-                i++;
-            }
-            low_ext[i] = '\0';
-        }
-    }
-
-    if (strcmp(low_ext, "pdf") == 0) {
-        int real_pages = (path && *path) ? pdf_count_pages(path) : 0;
-        int total_pages = (real_pages > 0) ? real_pages : npage;
-        if (total_pages <= 0) return -1;
-        /* PocketBook #pdfloc(0, idx) is 0-indexed, so last page is (total_pages - 1). */
-        snprintf(out, (size_t)out_sz, "#pdfloc(0,%d)", total_pages - 1);
-        return 0;
-    }
-    if (strcmp(low_ext, "epub") == 0 && path && *path) {
-        int n = epub_count_spine_items(path);
-        if (n > 0) {
-            snprintf(out, (size_t)out_sz, "pbr:/webkit?##epubcfi(/6/%d!/4/2/1)", 2 * n);
-            return 0;
-        }
-    }
-    return -1;
-}
-
-int bs_ensure_book_end_position(const char *explorer_path,
-                                long long book_id,
-                                const char *full_path,
-                                const char *ext,
-                                int npage)
-{
-    if (!explorer_path || !*explorer_path || book_id <= 0 || !full_path || !*full_path)
-        return -1;
-
-    char pos_buf[128];
-    if (bs_compute_end_position(full_path, ext, npage, pos_buf, (int)sizeof(pos_buf)) != 0)
-        return -1;
-
-    sqlite3 *db = NULL;
-    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
-        if (db) sqlite3_close(db);
-        return -1;
-    }
-    sqlite3_busy_timeout(db, 2000);
-    int ok = 0;
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db,
-            "UPDATE books_settings SET position = ?1,"
-            " position_ts = CASE"
-            "   WHEN IFNULL(position_ts,0) > 0 THEN position_ts"
-            "   WHEN IFNULL(opentime,0) > 0 THEN opentime"
-            "   WHEN IFNULL(completed_ts,0) > 0 THEN completed_ts"
-            "   ELSE strftime('%s','now') END"
-            " WHERE bookid = ?2 AND profileid = 1 AND IFNULL(completed,0) = 1"
-            "   AND (length(IFNULL(position,'')) = 0"
-            "        OR (position IN ('#pdfloc(0,100)', '#pdfloc(0,99)') AND IFNULL(npage,0) = 100))"
-            "   AND IFNULL(position,'') != ?1",
-            -1, &st, NULL) == SQLITE_OK && st) {
-        sqlite3_bind_text(st, 1, pos_buf, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(st, 2, book_id);
-        if (sqlite3_step(st) == SQLITE_DONE) ok = 1;
-        sqlite3_finalize(st);
-    }
-    sqlite3_close(db);
-    return ok ? 0 : -1;
-}
-
-int bs_fill_completed_end_positions(const char *explorer_path)
-{
-    if (!explorer_path || !*explorer_path) return 0;
-
-    typedef struct {
-        long long book_id;
-        long long mtime;
-        char path[1024];
-        char ext[16];
-        int npage;
-    } end_pos_cand;
-
-    /* Small in-memory skip cache so corrupt/unsupported EPUBs are not re-parsed every 60s. */
-    typedef struct {
-        long long book_id;
-        long long mtime;
-    } end_pos_fail_entry;
-    static end_pos_fail_entry fail_cache[64];
-    static size_t fail_count = 0;
-
-    sqlite3 *rdb = NULL;
-    if (sqlite3_open_v2(explorer_path, &rdb, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !rdb) {
-        if (rdb) sqlite3_close(rdb);
-        return 0;
-    }
-    sqlite3_busy_timeout(rdb, 1000);
-
-    end_pos_cand *cands = NULL;
-    size_t count = 0, cap = 0;
-    sqlite3_stmt *sel = NULL;
-    const char *sql =
-        "SELECT s.bookid, IFNULL(fo.name,'') || '/' || IFNULL(f.filename,''),"
-        "       lower(IFNULL(f.ext,'')), IFNULL(s.npage,0)"
-        " FROM books_settings s"
-        " JOIN files f ON f.book_id = s.bookid AND f.storageid = 1"
-        " JOIN storages st ON st.id = f.storageid AND st.type = 1"
-        " LEFT JOIN folders fo ON fo.id = f.folder_id"
-        " WHERE s.profileid = 1 AND IFNULL(s.completed,0) = 1"
-        "   AND (length(IFNULL(s.position,'')) = 0"
-        "        OR (lower(IFNULL(f.ext,'')) = 'pdf'"
-        "            AND s.position IN ('#pdfloc(0,100)', '#pdfloc(0,99)')"
-        "            AND IFNULL(s.npage,0) = 100))";
-    if (sqlite3_prepare_v2(rdb, sql, -1, &sel, NULL) == SQLITE_OK && sel) {
-        while (sqlite3_step(sel) == SQLITE_ROW) {
-            const char *p = (const char *)sqlite3_column_text(sel, 1);
-            const char *e = (const char *)sqlite3_column_text(sel, 2);
-            if (!p || !*p) continue;
-            long long bid = sqlite3_column_int64(sel, 0);
-            struct stat st;
-            if (stat(p, &st) != 0) continue;
-            long long mtime = (long long)st.st_mtime;
-            int skip = 0;
-            for (size_t fi = 0; fi < fail_count; ++fi) {
-                if (fail_cache[fi].book_id == bid && fail_cache[fi].mtime == mtime) {
-                    skip = 1;
-                    break;
-                }
-            }
-            if (skip) continue;
-            if (count == cap) {
-                size_t nc = cap ? cap * 2 : 16;
-                end_pos_cand *nr = (end_pos_cand *)realloc(cands, nc * sizeof(*nr));
-                if (!nr) break;
-                cands = nr;
-                cap = nc;
-            }
-            cands[count].book_id = bid;
-            cands[count].mtime = mtime;
-            snprintf(cands[count].path, sizeof(cands[count].path), "%s", p);
-            snprintf(cands[count].ext, sizeof(cands[count].ext), "%s", e ? e : "");
-            cands[count].npage = sqlite3_column_int(sel, 3);
-            count++;
-        }
-        sqlite3_finalize(sel);
-    }
-    sqlite3_close(rdb);
-
-    if (count == 0) {
-        free(cands);
-        return 0;
-    }
-
-    sqlite3 *db = NULL;
-    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
-        if (db) sqlite3_close(db);
-        free(cands);
-        return 0;
-    }
-    sqlite3_busy_timeout(db, 2000);
-    int updated = 0;
-    if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
-        sqlite3_stmt *up = NULL;
-        if (sqlite3_prepare_v2(db,
-                "UPDATE books_settings SET position = ?1,"
-                " position_ts = CASE"
-                "   WHEN IFNULL(position_ts,0) > 0 THEN position_ts"
-                "   WHEN IFNULL(opentime,0) > 0 THEN opentime"
-                "   WHEN IFNULL(completed_ts,0) > 0 THEN completed_ts"
-                "   ELSE strftime('%s','now') END"
-                " WHERE bookid = ?2 AND profileid = 1 AND IFNULL(completed,0) = 1"
-                "   AND (length(IFNULL(position,'')) = 0"
-                "        OR (position IN ('#pdfloc(0,100)', '#pdfloc(0,99)') AND IFNULL(npage,0) = 100))"
-                "   AND IFNULL(position,'') != ?1",
-                -1, &up, NULL) == SQLITE_OK && up) {
-            for (size_t i = 0; i < count; ++i) {
-                char pos_buf[128];
-                int changed = 0;
-                if (bs_compute_end_position(cands[i].path, cands[i].ext, cands[i].npage,
-                                            pos_buf, (int)sizeof(pos_buf)) == 0) {
-                    sqlite3_reset(up);
-                    sqlite3_bind_text(up, 1, pos_buf, -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(up, 2, cands[i].book_id);
-                    if (sqlite3_step(up) == SQLITE_DONE && sqlite3_changes(db) > 0) {
-                        updated++;
-                        changed = 1;
-                    }
-                }
-                if (!changed) {
-                    size_t fi;
-                    int found = 0;
-                    for (fi = 0; fi < fail_count; ++fi) {
-                        if (fail_cache[fi].book_id == cands[i].book_id) {
-                            fail_cache[fi].mtime = cands[i].mtime;
-                            found = 1;
-                            break;
-                        }
-                    }
-                    if (!found && fail_count < 64) {
-                        fail_cache[fail_count].book_id = cands[i].book_id;
-                        fail_cache[fail_count].mtime = cands[i].mtime;
-                        fail_count++;
-                    }
-                }
-            }
-            sqlite3_finalize(up);
-        }
-        sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
-    }
-    sqlite3_close(db);
-    free(cands);
-    return updated;
-}

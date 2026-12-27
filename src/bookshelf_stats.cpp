@@ -8,6 +8,8 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <map>
+#include <mutex>
+#include <pthread.h>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -48,6 +50,7 @@ struct BookItem {
     std::vector<std::string> collections;
     long long opentime = 0;
     long long ts_added = 0;
+    long long first_finished_ts = 0;
     long long read_seconds = 0;
     int pages_read_stat = 0;
     ibitmap *cover_hero = nullptr;
@@ -267,7 +270,7 @@ static bool show_filter_menu = false;
 static int g_sort_mode = 0;    // 0=Last Read, 1=Added, 2=Title A-Z, 3=Author
 static int g_fhub_sort_lbl_y = 0;
 static Rect r_fhub_close, r_fhub_search, r_fhub_search_clear;
-static Rect r_fhub_status[6];
+static Rect r_fhub_status[8];
 static Rect r_fhub_lib[4];
 static Rect r_fhub_sort[4];
 static int g_list_kind = 0;    // 0=closed, 1=Genre, 2=Series, 3=Author, 5=Collections
@@ -406,8 +409,10 @@ static void update_category_books() {
             if (b.cpage > 0 && !b.completed) cat_book_indices.push_back(i);
         } else if (cat == "UNREAD") {
             if (b.opentime == 0 && b.cpage == 0 && !b.completed) cat_book_indices.push_back(i);
-        } else if (cat == "FINISHED") {
+        } else if (cat == "COMPLETED") {
             if (b.completed) cat_book_indices.push_back(i);
+        } else if (cat == "FINISHED") {
+            if (b.first_finished_ts > 0) cat_book_indices.push_back(i);
         } else if (is_series) {
             if (upper_str(b.series) == target) cat_book_indices.push_back(i);
         } else if (is_author) {
@@ -569,6 +574,14 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
     } else if (hero) {
         r_hero_reload = {0, 0, 0, 0};
     }
+
+    // Permanent Finished checkmark badge in bottom-right corner of cover (above progress bar)
+    if (b.first_finished_ts > 0) {
+        int fr = hero ? 28 : 21;
+        int fx = x + w - fr - (hero ? 14 : 10);
+        int fy = y + h - bar_h - fr - (hero ? 14 : 10);
+        draw_finished_badge(fx, fy, fr);
+    }
 }
 
 static ibitmap *get_mini_cover_ref(const BsBookRef &ref, int tw, int th) {
@@ -702,26 +715,106 @@ static void on_gdrive_progress(int pct, const char *step) {
 static volatile int g_sync_cancelled = 0;
 static bool g_sync_in_progress = false;
 
+struct SyncWorkerState {
+    std::mutex mu;
+    pthread_t thread{};
+    bool thread_started = false;
+    bool done = false;
+    int flags = 0;
+    int pct = 0;
+    std::string step;
+    int rc = -1;
+    bs_db_fix_result res{};
+};
+
+static SyncWorkerState g_sync_worker;
+
 static void on_sync_cancel_btn(int /*button*/) {
     g_sync_cancelled = 1;
 }
 
-static void on_sync_progress(int pct, const char *step) {
+static void sync_worker_progress_cb(int pct, const char *step) {
+    std::lock_guard<std::mutex> lk(g_sync_worker.mu);
+    g_sync_worker.pct = pct;
+    g_sync_worker.step = step ? step : "";
+}
+
+static void *sync_worker_thread_fn(void * /*arg*/) {
+    bs_db_fix_result res{};
+    int rc = bs_db_fix_run_with_flags(
+        "/mnt/ext1/system/explorer-3/explorer-3.db",
+        "/mnt/ext1/applications/config/pbdbfixer.json",
+        "/mnt/ext1",
+        g_sync_worker.flags,
+        sync_worker_progress_cb,
+        &res);
+    {
+        std::lock_guard<std::mutex> lk(g_sync_worker.mu);
+        g_sync_worker.rc = rc;
+        g_sync_worker.res = res;
+        g_sync_worker.done = true;
+    }
+    return nullptr;
+}
+
+static void reload_db_views();
+
+static void poll_sync_worker() {
+    if (!g_sync_in_progress) return;
+
+    int pct = 0;
+    std::string cur;
+    bool done = false;
+    int rc = -1;
+    bs_db_fix_result res{};
+    {
+        std::lock_guard<std::mutex> lk(g_sync_worker.mu);
+        pct = g_sync_worker.pct;
+        cur = g_sync_worker.step;
+        done = g_sync_worker.done;
+        if (done) {
+            rc = g_sync_worker.rc;
+            res = g_sync_worker.res;
+        }
+    }
+
     static std::string s_last_step;
     static int s_last_pct = -1;
-    /* Pump pending tap on native Progressbar Cancel button without forcing extra E-Ink redraws */
-    if (g_sync_in_progress) {
-        ProcessEventLoopQuick();
-        if (g_sync_cancelled) return;
+    if (!done) {
+        if (!g_sync_cancelled) {
+            bool is_cover = (cur.rfind("Downloading cover", 0) == 0);
+            bool step_changed = (!is_cover && cur != s_last_step);
+            if (step_changed || pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 5) {
+                s_last_step = cur;
+                s_last_pct = pct;
+                UpdateProgressbar(cur.c_str(), pct);
+            }
+        }
+        SetHardTimer("sync_poll", poll_sync_worker, 120);
+        return;
     }
-    std::string cur = step ? step : "";
-    bool is_cover = (cur.rfind("Downloading cover", 0) == 0);
-    bool step_changed = (!is_cover && cur != s_last_step);
-    if (step_changed || pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 5) {
-        s_last_step = (pct >= 100) ? "" : cur;
-        s_last_pct = (pct >= 100) ? -1 : pct;
-        UpdateProgressbar(cur.c_str(), pct);
+
+    s_last_step.clear();
+    s_last_pct = -1;
+    if (g_sync_worker.thread_started) {
+        pthread_join(g_sync_worker.thread, nullptr);
+        g_sync_worker.thread_started = false;
     }
+    CloseProgressbar();
+    bs_db_fix_set_cancel_flag(nullptr);
+    g_sync_in_progress = false;
+
+    bool sync_ok = (rc == 0 && res.ok);
+    if (sync_ok) {
+        g_detail_synopsis_id = -1;
+        reload_db_views();
+        check_db_changed();
+    }
+    draw_ui();
+    Message(sync_ok ? ICON_INFORMATION : ICON_ERROR,
+            sync_ok ? "Sync Complete" : "Sync Failed",
+            res.message[0] ? res.message : (sync_ok ? "Sync finished." : "Sync failed."),
+            5000);
 }
 
 static bool download_book_with_native_progress(BookItem &bk, const char *target_hash,
@@ -753,43 +846,6 @@ static std::string compute_fast_hash_hex(const std::string &path, const std::str
         return out;
     }
     return fallback;
-}
-
-static bool book_has_saved_position(long long book_id) {
-    if (book_id <= 0) return false;
-    bool has_pos = false;
-    sqlite3 *db = nullptr;
-    if (sqlite3_open_v2(MYLIB_EXPLORER_DB, &db, SQLITE_OPEN_READONLY, nullptr) == 0 && db) {
-        sqlite3_busy_timeout(db, 1000);
-        sqlite3_stmt *st = nullptr;
-        if (sqlite3_prepare_v2(db,
-                "SELECT 1 FROM books_settings WHERE bookid = ?1 AND profileid = 1"
-                " AND length(IFNULL(position,'')) > 0 LIMIT 1",
-                -1, &st, nullptr) == 0 && st) {
-            sqlite3_bind_int64(st, 1, book_id);
-            if (sqlite3_step(st) == SQLITE_ROW) has_pos = true;
-            sqlite3_finalize(st);
-        }
-    }
-    if (db) sqlite3_close(db);
-    return has_pos;
-}
-
-static bool confirm_open_finished_book(const BookItem &b, const std::string &local_path) {
-    if (!b.completed || book_has_saved_position(b.id)) return true;
-    /* Auto-fill end-of-book position (#pdfloc / #epubcfi) so PocketBook opens at 100% instead of resetting to page 1 */
-    if (!local_path.empty() &&
-        bs_ensure_book_end_position(MYLIB_EXPLORER_DB, b.id, local_path.c_str(), b.ext.c_str(), b.npage) == 0) {
-        return true;
-    }
-    int ch = DialogSynchro(
-        ICON_QUESTION,
-        "BOOK FINISHED",
-        "This book is already finished and has no saved position.\n"
-        "Opening it from page 1 will reset it to unread.\n"
-        "Open anyway?",
-        "Open", "Cancel", nullptr);
-    return (ch == 1);
 }
 
 static std::string fix_downloaded_book_extension(const std::string &path) {
@@ -833,10 +889,6 @@ static void open_book_idx(int idx) {
     struct stat st{};
     int local_ok = (!clean_path.empty() && stat(clean_path.c_str(), &st) == 0) ? 1 : 0;
     if (local_ok) {
-        if (!confirm_open_finished_book(b, clean_path)) {
-            draw_ui();
-            return;
-        }
         OpenBook(clean_path.c_str(), "", 0);
         return;
     }
@@ -864,11 +916,7 @@ static void open_book_idx(int idx) {
         b.full_path = out_p;
         b.is_local = 1;
         draw_ui();
-        if (confirm_open_finished_book(b, out_p)) {
-            OpenBook(out_p.c_str(), "", 0);
-        } else {
-            draw_ui();
-        }
+        OpenBook(out_p.c_str(), "", 0);
     } else {
         draw_ui();
         if (msg[0]) {
@@ -1059,6 +1107,7 @@ static void reload_db_views() {
 }
 
 static void refresh_if_db_changed() {
+    if (g_sync_in_progress) return;
     if (!g_data_loaded || check_db_changed()) {
         ShowHourglass();
         reload_db_views();
@@ -1457,34 +1506,48 @@ static int main_handler(int type, int par1, int par2) {
                     g_sync_in_progress = true;
                     draw_ui();
                     bs_db_fix_set_cancel_flag(&g_sync_cancelled);
+                    {
+                        std::lock_guard<std::mutex> lk(g_sync_worker.mu);
+                        g_sync_worker.flags = flags;
+                        g_sync_worker.pct = 5;
+                        g_sync_worker.step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
+                        g_sync_worker.done = false;
+                        g_sync_worker.rc = -1;
+                        g_sync_worker.res = bs_db_fix_result{};
+                    }
                     OpenProgressbar(
                         ICON_INFORMATION,
                         "SYNC & MAINTENANCE",
                         g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...",
                         5, on_sync_cancel_btn);
 
-                    bs_db_fix_result res{};
-                    int rc = bs_db_fix_run_with_flags(
-                        "/mnt/ext1/system/explorer-3/explorer-3.db",
-                        "/mnt/ext1/applications/config/pbdbfixer.json",
-                        "/mnt/ext1",
-                        flags,
-                        on_sync_progress,
-                        &res);
-                    CloseProgressbar();
-                    bs_db_fix_set_cancel_flag(nullptr);
-                    g_sync_in_progress = false;
-                    bool sync_ok = (rc == 0 && res.ok);
-                    if (sync_ok) {
-                        g_detail_synopsis_id = -1;
-                        reload_db_views();
-                        check_db_changed();
+                    if (pthread_create(&g_sync_worker.thread, nullptr, sync_worker_thread_fn, nullptr) == 0) {
+                        g_sync_worker.thread_started = true;
+                        SetHardTimer("sync_poll", poll_sync_worker, 120);
+                    } else {
+                        bs_db_fix_result res{};
+                        int rc = bs_db_fix_run_with_flags(
+                            "/mnt/ext1/system/explorer-3/explorer-3.db",
+                            "/mnt/ext1/applications/config/pbdbfixer.json",
+                            "/mnt/ext1",
+                            flags,
+                            nullptr,
+                            &res);
+                        CloseProgressbar();
+                        bs_db_fix_set_cancel_flag(nullptr);
+                        g_sync_in_progress = false;
+                        bool sync_ok = (rc == 0 && res.ok);
+                        if (sync_ok) {
+                            g_detail_synopsis_id = -1;
+                            reload_db_views();
+                            check_db_changed();
+                        }
+                        draw_ui();
+                        Message(sync_ok ? ICON_INFORMATION : ICON_ERROR,
+                                sync_ok ? "Sync Complete" : "Sync Failed",
+                                res.message[0] ? res.message : (sync_ok ? "Sync finished." : "Sync failed."),
+                                5000);
                     }
-                    draw_ui();
-                    Message(sync_ok ? ICON_INFORMATION : ICON_ERROR,
-                            sync_ok ? "Sync Complete" : "Sync Failed",
-                            res.message[0] ? res.message : (sync_ok ? "Sync finished." : "Sync failed."),
-                            5000);
                 }
             }
             ptr_down_ms = 0;
@@ -1564,11 +1627,17 @@ static int main_handler(int type, int par1, int par2) {
                                  draw_ui();
                              });
             } else {
-                static const char *kKeys[6] = {"ALL BOOKS", "READING", "FINISHED", "RECENTLY READ", "UNREAD", "FAVORITE"};
-                static const char *kLabels[6] = {"ALL BOOKS", "READING", "FINISHED", "RECENTLY READ", "UNREAD", "FAVORITES"};
+                static const char *kKeys[8] = {
+                    "ALL BOOKS", "READING", "COMPLETED", "FINISHED",
+                    "RECENTLY READ", "RECENTLY ADDED", "UNREAD", "FAVORITE"
+                };
+                static const char *kLabels[8] = {
+                    "ALL BOOKS", "READING", "COMPLETED", "FINISHED",
+                    "RECENTLY READ", "RECENTLY ADDED", "UNREAD", "FAVORITES"
+                };
                 const int lib_kinds[4] = {5, 1, 2, 3};
                 bool hit = false;
-                for (int i = 0; i < 6; ++i) {
+                for (int i = 0; i < 8; ++i) {
                     if (r_fhub_status[i].contains(par1, par2)) {
                         show_filter_menu = false;
                         apply_quick_category(kKeys[i], kLabels[i]);
@@ -1725,6 +1794,14 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_EXIT:
         g_app_visible = false;
         ClearTimer(resume_refresh_once);
+        ClearTimer(poll_sync_worker);
+        if (g_sync_worker.thread_started) {
+            g_sync_cancelled = 1;
+            pthread_join(g_sync_worker.thread, nullptr);
+            g_sync_worker.thread_started = false;
+            bs_db_fix_set_cancel_flag(nullptr);
+            g_sync_in_progress = false;
+        }
         free_all_covers();
         clear_mini_covers();
         clear_icon_btn_cache();
@@ -1741,7 +1818,7 @@ int main(int argc, char **argv) {
     }
     ensure_mylib_registered();
     ensure_tracker_autostart();
-    bs_ensure_explorer_triggers(MYLIB_EXPLORER_DB);
+    bs_ensure_first_finished(MYLIB_EXPLORER_DB);
     InkViewMain(main_handler);
     return 0;
 }
