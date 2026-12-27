@@ -565,6 +565,15 @@ static void toggle_book_favorite(int idx) {
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
         sqlite3_busy_timeout(db, 3000);
+        int had_row = 0;
+        {
+            sqlite3_stmt *ck = nullptr;
+            if (sqlite3_prepare_v2(db, "SELECT 1 FROM books_settings WHERE bookid = ?1 AND profileid = 1 LIMIT 1", -1, &ck, nullptr) == 0 && ck) {
+                sqlite3_bind_int64(ck, 1, bk.id);
+                if (sqlite3_step(ck) == SQLITE_ROW) had_row = 1;
+                sqlite3_finalize(ck);
+            }
+        }
         const char *sql =
             "INSERT INTO books_settings(bookid, profileid, favorite, favorite_ts) "
             "VALUES(?1, 1, ?2, ?3) "
@@ -576,6 +585,18 @@ static void toggle_book_favorite(int idx) {
             sqlite3_bind_int64(st, 3, now_ts);
             sqlite3_step(st);
             sqlite3_finalize(st);
+        }
+        if (!had_row) {
+            /* PocketBook's completed_ts_insert trigger sets completed_ts=now even on favorite-only rows. */
+            sqlite3_stmt *cl = nullptr;
+            if (sqlite3_prepare_v2(db,
+                    "UPDATE books_settings SET completed_ts = NULL "
+                    "WHERE bookid = ?1 AND profileid = 1 AND IFNULL(completed, 0) = 0",
+                    -1, &cl, nullptr) == 0 && cl) {
+                sqlite3_bind_int64(cl, 1, bk.id);
+                sqlite3_step(cl);
+                sqlite3_finalize(cl);
+            }
         }
     }
     if (db) sqlite3_close(db);

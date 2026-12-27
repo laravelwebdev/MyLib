@@ -74,17 +74,52 @@ static void draw_cover_popups(int W, int dock_y) {
     if (show_coll_popup) draw_collection_popup(W, dock_y);
 }
 
-static void draw_detail_quote_section(int W, int q_top, int q_h) {
+static void draw_detail_related_cards(int W, int top_y, int card_h, int idx) {
     int mx = 56;
-    r_quote_box = {mx, q_top, W - mx * 2, q_h};
-    FillArea(mx, q_top, W - mx * 2, q_h, WHITE);
-    const BookQuote &q = kBookQuotes[g_quote_idx % kNumQuotes];
-    std::string qt = std::string("\"") + q.text + "\"";
-    std::string qa = std::string("— ") + q.author;
-    SetFont(f_small, BLACK);
-    DrawTextRect(mx + 24, q_top + 16, W - mx * 2 - 48, 40, qt.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
-    SetFont(f_tiny, MGRAY);
-    DrawTextRect(mx + 24, q_top + 64, W - mx * 2 - 48, 32, qa.c_str(), ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+    int cw = W - mx * 2;
+    int gap = 22;
+    int card_w = (cw - gap * 2) / 3;
+
+    int counts[3] = {0, 0, 0};
+    if (idx >= 0 && idx < static_cast<int>(all_books.size())) {
+        const BookItem &hb = all_books[idx];
+        if (!hb.series.empty()) {
+            counts[0] = count_cat_entry_by_key(g_cat_series, "SERIES: " + upper_str(hb.series));
+        }
+        if (!hb.author.empty()) {
+            counts[1] = count_cat_entry_by_key(g_cat_authors, "AUTHOR: " + upper_str(hb.author));
+        }
+        if (!hb.genre.empty()) {
+            counts[2] = count_cat_entry_by_key(g_cat_genre, upper_str(hb.genre));
+        }
+    }
+
+    static const char *kLabels[3] = {"Same Series", "Same Author", "Same Genre"};
+    for (int i = 0; i < 3; ++i) {
+        int cx = mx + i * (card_w + gap);
+        r_detail_rel[i] = {cx, top_y, card_w, card_h};
+        g_detail_rel_count[i] = counts[i];
+
+        bool active = (counts[i] > 1);
+        char cbuf[24];
+        std::snprintf(cbuf, sizeof(cbuf), "%d", counts[i]);
+
+        if (active) {
+            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xC4C4C4);
+            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, BG_CARD);
+            SetFont(f_hdr, BLACK);
+            DrawTextRect(cx + 28, top_y + 18, card_w - 56, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            SetFont(f_small, DGRAY);
+            DrawTextRect(cx + 28, top_y + 72, card_w - 56, 36, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        } else {
+            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xE6E6E6);
+            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, WHITE);
+            SetFont(f_hdr, MGRAY);
+            DrawTextRect(cx + 28, top_y + 18, card_w - 56, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            SetFont(f_small, MGRAY);
+            DrawTextRect(cx + 28, top_y + 72, card_w - 56, 36, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        }
+    }
 }
 
 static void draw_detail_desc_section(int W, int dock_y, int idx, int syn_y) {
@@ -182,8 +217,16 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
         b_cpage = hb.cpage;
         b_npage = hb.npage;
         b_done = (hb.completed != 0);
-        b_pct = (hb.npage > 0) ? std::min(100, (hb.cpage * 100) / hb.npage) : (b_done ? 100 : 0);
-        b_left = (hb.npage > hb.cpage) ? (hb.npage - hb.cpage) : 0;
+        if (b_done) {
+            b_pct = 100;
+            b_left = 0;
+        } else if (hb.npage > 0 && hb.cpage >= hb.npage) {
+            b_pct = 0;
+            b_left = 0;
+        } else {
+            b_pct = (hb.npage > 0) ? std::min(100, (hb.cpage * 100) / hb.npage) : 0;
+            b_left = (hb.npage > hb.cpage) ? (hb.npage - hb.cpage) : 0;
+        }
         b_secs = hb.read_seconds;
 
         if (hb.read_seconds >= 60 && hb.pages_read_stat > 0) {
@@ -302,13 +345,14 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
     DrawString(col1_x, donut_cy + r_out + 18, "Pages read");
     DrawString(col2_x, donut_cy + r_out + 18, "Pages left");
 
-    // Clean borderless random quote strip above DESCRIPTION (tap to cycle)
-    int q_top = hy + hh + 12;
-    int q_h = 116;
-    draw_detail_quote_section(W, q_top, q_h);
+    // Related books KPI cards (matching Filter Hub STATUS cards) above DESCRIPTION
+    int rel_top = hy + hh + 20;
+    int rel_h = 124;
+    draw_detail_related_cards(W, rel_top, rel_h, idx);
 
     // Lower section: Justified scrollable DESCRIPTION
-    int syn_y = q_top + q_h + 12;
+    int syn_y = rel_top + rel_h + 18;
+    g_detail_syn_y = syn_y;
     draw_detail_desc_section(W, dock_y, idx, syn_y);
 
     // Subtle metadata footer line above dock
