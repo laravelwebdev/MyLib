@@ -747,13 +747,13 @@ static bool book_has_saved_position(long long book_id) {
     if (book_id <= 0) return false;
     bool has_pos = false;
     sqlite3 *db = nullptr;
-    if (sqlite3_open_v2(MYLIB_EXPLORER_DB, &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK && db) {
+    if (sqlite3_open_v2(MYLIB_EXPLORER_DB, &db, SQLITE_OPEN_READONLY, nullptr) == 0 && db) {
         sqlite3_busy_timeout(db, 1000);
         sqlite3_stmt *st = nullptr;
         if (sqlite3_prepare_v2(db,
                 "SELECT 1 FROM books_settings WHERE bookid = ?1 AND profileid = 1"
                 " AND length(IFNULL(position,'')) > 0 LIMIT 1",
-                -1, &st, nullptr) == SQLITE_OK && st) {
+                -1, &st, nullptr) == 0 && st) {
             sqlite3_bind_int64(st, 1, book_id);
             if (sqlite3_step(st) == SQLITE_ROW) has_pos = true;
             sqlite3_finalize(st);
