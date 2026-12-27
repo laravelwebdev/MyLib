@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "config.h"
+#include "db_fixer_online.h"
 
 #define EXPLORER_DB MYLIB_EXPLORER_DB
 #define STATS_DIR   MYLIB_STATS_DIR
@@ -731,6 +732,7 @@ int mylib_tracker_run(void)
 
         if (t.stats && tracker_read_state(t.explorer_path, &s) == 0)
             tracker_observe(&t, &s, present);
+        bs_fill_completed_end_positions(t.explorer_path);
         wait_for_library_change(wfd);
     }
     {

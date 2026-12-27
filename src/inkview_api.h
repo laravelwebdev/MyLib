@@ -90,6 +90,7 @@ void OpenProgressbar(int icon, const char *title, const char *text,
                      int percent, iv_dialoghandler hproc);
 int UpdateProgressbar(const char *text, int percent);
 void CloseProgressbar(void);
+void ProcessEventLoopQuick(void);
 void OpenMenu(imenu *menu, int pos, int x, int y, iv_menuhandler hproc);
 void OpenKeyboard(const char *title, char *buffer, int maxlen, int flags, iv_keyboardhandler hproc);
 

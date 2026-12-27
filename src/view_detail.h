@@ -102,18 +102,20 @@ static void draw_detail_related_cards(int W, int top_y, int card_h, int idx) {
 
         bool active = (counts[i] > 1);
         char cbuf[24];
-        std::snprintf(cbuf, sizeof(cbuf), "%d", counts[i]);
+        if (counts[i] > 0) std::snprintf(cbuf, sizeof(cbuf), "%d", counts[i]);
+        else std::snprintf(cbuf, sizeof(cbuf), "—");
 
         if (active) {
-            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xC4C4C4);
-            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, BG_CARD);
+            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xC0C0C0);
+            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, 0xE8E8E8);
             SetFont(f_hdr, BLACK);
-            DrawTextRect(cx + 28, top_y + 18, card_w - 56, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+            DrawTextRect(cx + 28, top_y + 18, card_w - 80, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
             SetFont(f_small, DGRAY);
-            DrawTextRect(cx + 28, top_y + 72, card_w - 56, 36, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            DrawTextRect(cx + 28, top_y + 72, card_w - 80, 36, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+            draw_chevron_right(cx + card_w - 32, top_y + card_h / 2, 10, DGRAY);
         } else {
-            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xE6E6E6);
-            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, WHITE);
+            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xE2E2E2);
+            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, 0xF5F5F5);
             SetFont(f_hdr, MGRAY);
             DrawTextRect(cx + 28, top_y + 18, card_w - 56, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
             SetFont(f_small, MGRAY);

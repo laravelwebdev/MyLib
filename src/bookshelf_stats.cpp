@@ -699,9 +699,21 @@ static void on_gdrive_progress(int pct, const char *step) {
     }
 }
 
+static volatile int g_sync_cancelled = 0;
+static bool g_sync_in_progress = false;
+
+static void on_sync_cancel_btn(int /*button*/) {
+    g_sync_cancelled = 1;
+}
+
 static void on_sync_progress(int pct, const char *step) {
     static std::string s_last_step;
     static int s_last_pct = -1;
+    /* Pump pending tap on native Progressbar Cancel button without forcing extra E-Ink redraws */
+    if (g_sync_in_progress) {
+        ProcessEventLoopQuick();
+        if (g_sync_cancelled) return;
+    }
     std::string cur = step ? step : "";
     bool is_cover = (cur.rfind("Downloading cover", 0) == 0);
     bool step_changed = (!is_cover && cur != s_last_step);
@@ -763,8 +775,13 @@ static bool book_has_saved_position(long long book_id) {
     return has_pos;
 }
 
-static bool confirm_open_finished_book(const BookItem &b) {
+static bool confirm_open_finished_book(const BookItem &b, const std::string &local_path) {
     if (!b.completed || book_has_saved_position(b.id)) return true;
+    /* Auto-fill end-of-book position (#pdfloc / #epubcfi) so PocketBook opens at 100% instead of resetting to page 1 */
+    if (!local_path.empty() &&
+        bs_ensure_book_end_position(MYLIB_EXPLORER_DB, b.id, local_path.c_str(), b.ext.c_str(), b.npage) == 0) {
+        return true;
+    }
     int ch = DialogSynchro(
         ICON_QUESTION,
         "BOOK FINISHED",
@@ -816,7 +833,7 @@ static void open_book_idx(int idx) {
     struct stat st{};
     int local_ok = (!clean_path.empty() && stat(clean_path.c_str(), &st) == 0) ? 1 : 0;
     if (local_ok) {
-        if (!confirm_open_finished_book(b)) {
+        if (!confirm_open_finished_book(b, clean_path)) {
             draw_ui();
             return;
         }
@@ -847,7 +864,7 @@ static void open_book_idx(int idx) {
         b.full_path = out_p;
         b.is_local = 1;
         draw_ui();
-        if (confirm_open_finished_book(b)) {
+        if (confirm_open_finished_book(b, out_p)) {
             OpenBook(out_p.c_str(), "", 0);
         } else {
             draw_ui();
@@ -1063,6 +1080,10 @@ static void resume_refresh_once() {
 }
 
 static int main_handler(int type, int par1, int par2) {
+    if (g_sync_in_progress && (type == EVT_POINTERDOWN || type == EVT_POINTERUP ||
+                               type == EVT_POINTERMOVE || type == EVT_KEYPRESS)) {
+        return 0;
+    }
     switch (type) {
     case EVT_INIT: {
         std::remove("/mnt/ext1/applications/bookshelf_cover_debug.log");
@@ -1432,12 +1453,15 @@ static int main_handler(int type, int par1, int par2) {
                         return 0;
                     }
                     g_sync_state = 0;
+                    g_sync_cancelled = 0;
+                    g_sync_in_progress = true;
                     draw_ui();
+                    bs_db_fix_set_cancel_flag(&g_sync_cancelled);
                     OpenProgressbar(
                         ICON_INFORMATION,
                         "SYNC & MAINTENANCE",
                         g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...",
-                        5, nullptr);
+                        5, on_sync_cancel_btn);
 
                     bs_db_fix_result res{};
                     int rc = bs_db_fix_run_with_flags(
@@ -1448,6 +1472,8 @@ static int main_handler(int type, int par1, int par2) {
                         on_sync_progress,
                         &res);
                     CloseProgressbar();
+                    bs_db_fix_set_cancel_flag(nullptr);
+                    g_sync_in_progress = false;
                     bool sync_ok = (rc == 0 && res.ok);
                     if (sync_ok) {
                         g_detail_synopsis_id = -1;

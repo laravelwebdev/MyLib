@@ -1827,6 +1827,24 @@ static void sync_explorer_state_with_redis(const char *explorer_path,
     }
 }
 
+static volatile int *g_db_fix_cancel_flag = NULL;
+
+void bs_db_fix_set_cancel_flag(volatile int *flag)
+{
+    g_db_fix_cancel_flag = flag;
+}
+
+static int is_sync_cancelled(void)
+{
+    return (g_db_fix_cancel_flag && *g_db_fix_cancel_flag) ? 1 : 0;
+}
+
+static int download_url_to_file_ex(void *curl,
+                                   int (*easy_setopt)(void *, int, ...),
+                                   int (*easy_perform)(void *),
+                                   void (*easy_reset)(void *),
+                                   const char *url, const char *out_path);
+
 static int download_url_to_file(const char *url, const char *out_path);
 
 static int download_missing_covers_batch(const fixer_book_list *books,
@@ -1850,9 +1868,38 @@ static int download_missing_covers_batch(const fixer_book_list *books,
     }
     if (total_missing == 0) return 0;
 
+    /* Reuse one libcurl dlopen + CURL handle across the entire batch for HTTP/TLS keep-alive. */
+    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib) return 0;
+
+    typedef void *(*init_fn)(void);
+    typedef int (*setopt_fn)(void *, int, ...);
+    typedef int (*perform_fn)(void *);
+    typedef void (*reset_fn)(void *);
+    typedef void (*cleanup_fn)(void *);
+
+    init_fn easy_init = (init_fn)dlsym(lib, "curl_easy_init");
+    setopt_fn easy_setopt = (setopt_fn)dlsym(lib, "curl_easy_setopt");
+    perform_fn easy_perform = (perform_fn)dlsym(lib, "curl_easy_perform");
+    reset_fn easy_reset = (reset_fn)dlsym(lib, "curl_easy_reset");
+    cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
+    if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup) {
+        dlclose(lib);
+        return 0;
+    }
+
+    void *curl = easy_init();
+    if (!curl) {
+        dlclose(lib);
+        return 0;
+    }
+
     int downloaded = 0;
     int done_count = 0;
     for (size_t i = 0; i < books->count; ++i) {
+        if (is_sync_cancelled()) break;
+
         const fixer_book *b = &books->items[i];
         if (!b->pb_fast_hash || !*b->pb_fast_hash) continue;
         if (!b->cover_image || strncmp(b->cover_image, "http", 4) != 0) continue;
@@ -1869,10 +1916,16 @@ static int download_missing_covers_batch(const fixer_book_list *books,
         snprintf(step, sizeof(step), "Downloading cover %d/%d...",
                  done_count, total_missing);
         report_prog(cb, 90 + (done_count * 6) / total_missing, step);
-        if (download_url_to_file(b->cover_image, out_path)) {
+        if (is_sync_cancelled()) break;
+
+        if (download_url_to_file_ex(curl, easy_setopt, easy_perform, easy_reset,
+                                    b->cover_image, out_path)) {
             downloaded++;
         }
     }
+
+    easy_cleanup(curl);
+    dlclose(lib);
     return downloaded;
 }
 
@@ -2241,10 +2294,11 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     if (do_cleanup) {
         out->system_folders_cleaned = clean_system_folders(storage_root);
     }
-    if (do_redis) {
+    if (do_redis && !is_sync_cancelled()) {
         sync_explorer_state_with_redis(explorer_path, url, token, cb);
     }
-    report_prog(cb, 100, "Sync complete.");
+    int was_cancelled = is_sync_cancelled();
+    report_prog(cb, 100, was_cancelled ? "Sync cancelled." : "Sync complete.");
 
     {
         char *p = out->message;
@@ -2267,7 +2321,10 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             }
         }
         if (do_covers) {
-            int n = snprintf(p, rem, "Covers downloaded: %d\n", out->covers_downloaded);
+            int n = snprintf(p, rem,
+                             was_cancelled ? "Covers downloaded: %d (cancelled)\n"
+                                           : "Covers downloaded: %d\n",
+                             out->covers_downloaded);
             if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
         }
         if (wrote > 0 && p > out->message && p[-1] == '\n') {
@@ -2287,7 +2344,11 @@ int bs_db_fix_run_online(const char *explorer_path, const char *config_path,
                                     BS_SYNC_FLAG_ALL, cb, out);
 }
 
-static int download_url_to_file(const char *url, const char *out_path)
+static int download_url_to_file_ex(void *curl,
+                                   int (*easy_setopt)(void *, int, ...),
+                                   int (*easy_perform)(void *),
+                                   void (*easy_reset)(void *),
+                                   const char *url, const char *out_path)
 {
     enum {
         OPT_WRITEDATA = 10001,
@@ -2300,29 +2361,8 @@ static int download_url_to_file(const char *url, const char *out_path)
         OPT_SSL_VERIFYHOST = 81
     };
 
-    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
-    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
-    if (!lib) return 0;
-
-    typedef void *(*init_fn)(void);
-    typedef int (*setopt_fn)(void *, int, ...);
-    typedef int (*perform_fn)(void *);
-    typedef void (*cleanup_fn)(void *);
-
-    init_fn easy_init = (init_fn)dlsym(lib, "curl_easy_init");
-    setopt_fn easy_setopt = (setopt_fn)dlsym(lib, "curl_easy_setopt");
-    perform_fn easy_perform = (perform_fn)dlsym(lib, "curl_easy_perform");
-    cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
-    if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup) {
-        dlclose(lib);
-        return 0;
-    }
-
-    void *curl = easy_init();
-    if (!curl) {
-        dlclose(lib);
-        return 0;
-    }
+    if (!curl || !easy_setopt || !easy_perform || !url || !out_path) return 0;
+    if (easy_reset) easy_reset(curl);
 
     curl_buf buf;
     memset(&buf, 0, sizeof(buf));
@@ -2330,14 +2370,12 @@ static int download_url_to_file(const char *url, const char *out_path)
     easy_setopt(curl, OPT_FOLLOWLOCATION, 1L);
     easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
     easy_setopt(curl, OPT_WRITEDATA, &buf);
-    easy_setopt(curl, OPT_CONNECTTIMEOUT, 10L);
-    easy_setopt(curl, OPT_TIMEOUT, 25L);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 6L);
+    easy_setopt(curl, OPT_TIMEOUT, 12L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
 
     int res = easy_perform(curl);
-    easy_cleanup(curl);
-    dlclose(lib);
 
     if (res != 0 || buf.overflow || !buf.data || buf.size < 64) {
         free(buf.data);
@@ -2705,6 +2743,38 @@ int bs_download_book_from_gdrive(const char *config_path,
     }
     if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Downloaded");
     return 0;
+}
+
+static int download_url_to_file(const char *url, const char *out_path)
+{
+    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
+    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    if (!lib) return 0;
+
+    typedef void *(*init_fn)(void);
+    typedef int (*setopt_fn)(void *, int, ...);
+    typedef int (*perform_fn)(void *);
+    typedef void (*reset_fn)(void *);
+    typedef void (*cleanup_fn)(void *);
+
+    init_fn easy_init = (init_fn)dlsym(lib, "curl_easy_init");
+    setopt_fn easy_setopt = (setopt_fn)dlsym(lib, "curl_easy_setopt");
+    perform_fn easy_perform = (perform_fn)dlsym(lib, "curl_easy_perform");
+    reset_fn easy_reset = (reset_fn)dlsym(lib, "curl_easy_reset");
+    cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
+    if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup) {
+        dlclose(lib);
+        return 0;
+    }
+    void *curl = easy_init();
+    if (!curl) {
+        dlclose(lib);
+        return 0;
+    }
+    int ok = download_url_to_file_ex(curl, easy_setopt, easy_perform, easy_reset, url, out_path);
+    easy_cleanup(curl);
+    dlclose(lib);
+    return ok;
 }
 
 int bs_download_cover_from_redis(const char *config_path,
@@ -3084,4 +3154,363 @@ int bs_register_local_book_file(const char *explorer_path,
     }
     sqlite3_close(db);
     return 0;
+}
+
+/* ─── End-of-book position calculator (PDF #pdfloc / EPUB #epubcfi) ─────── */
+
+static int xml_is_tag_match(const char *p, const char *end, const char *local_name, int is_close)
+{
+    if (p >= end || *p != '<') return 0;
+    p++;
+    if (is_close) {
+        if (p >= end || *p != '/') return 0;
+        p++;
+    }
+    const char *start = p;
+    while (p < end && (isalnum((unsigned char)*p) || *p == '_' || *p == '-' || *p == '.' || *p == ':'))
+        p++;
+    if (p == start) return 0;
+    /* Strip optional XML namespace prefix (e.g. opf:spine -> spine) */
+    const char *name = start;
+    for (const char *q = start; q < p; ++q) {
+        if (*q == ':') name = q + 1;
+    }
+    size_t nlen = strlen(local_name);
+    if ((size_t)(p - name) != nlen || strncasecmp(name, local_name, nlen) != 0)
+        return 0;
+    if (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '>' || *p == '/'))
+        return 1;
+    return 0;
+}
+
+static int epub_count_spine_items(const char *epub_path)
+{
+    if (!epub_path || !*epub_path) return 0;
+
+    void *lib = dlopen("libinkview.so", RTLD_LAZY);
+    if (!lib) return 0;
+
+    typedef void *(*unzOpen_fn)(const char *);
+    typedef int (*unzClose_fn)(void *);
+    typedef int (*unzLocateFile_fn)(void *, const char *, int);
+    typedef int (*unzOpenCurrentFile_fn)(void *);
+    typedef int (*unzCloseCurrentFile_fn)(void *);
+    typedef int (*unzReadCurrentFile_fn)(void *, void *, unsigned);
+
+    unzOpen_fn fn_open = (unzOpen_fn)dlsym(lib, "unzOpen");
+    unzClose_fn fn_close = (unzClose_fn)dlsym(lib, "unzClose");
+    unzLocateFile_fn fn_locate = (unzLocateFile_fn)dlsym(lib, "unzLocateFile");
+    unzOpenCurrentFile_fn fn_open_cur = (unzOpenCurrentFile_fn)dlsym(lib, "unzOpenCurrentFile");
+    unzCloseCurrentFile_fn fn_close_cur = (unzCloseCurrentFile_fn)dlsym(lib, "unzCloseCurrentFile");
+    unzReadCurrentFile_fn fn_read_cur = (unzReadCurrentFile_fn)dlsym(lib, "unzReadCurrentFile");
+    if (!fn_open || !fn_close || !fn_locate || !fn_open_cur || !fn_close_cur || !fn_read_cur) {
+        dlclose(lib);
+        return 0;
+    }
+
+    void *uf = fn_open(epub_path);
+    if (!uf) {
+        dlclose(lib);
+        return 0;
+    }
+
+    int spine_count = 0;
+    char *cxml = NULL;
+    char *opf = NULL;
+
+    /* 1. Read META-INF/container.xml to locate the OPF package document */
+    if (fn_locate(uf, "META-INF/container.xml", 2) == 0 && fn_open_cur(uf) == 0) {
+        const size_t max_c = 65536;
+        cxml = (char *)malloc(max_c + 1);
+        if (cxml) {
+            size_t total = 0;
+            int n;
+            while (total < max_c && (n = fn_read_cur(uf, cxml + total, (unsigned)(max_c - total))) > 0) {
+                total += (size_t)n;
+            }
+            cxml[total] = '\0';
+        }
+        fn_close_cur(uf);
+    }
+
+    char opf_path[512] = "";
+    if (cxml) {
+        const char *fp = strstr(cxml, "full-path=");
+        if (fp) {
+            fp += 10;
+            char q = (*fp == '"' || *fp == '\'') ? *fp++ : 0;
+            if (q) {
+                size_t oi = 0;
+                while (*fp && *fp != q && oi + 1 < sizeof(opf_path)) {
+                    opf_path[oi++] = *fp++;
+                }
+                opf_path[oi] = '\0';
+            }
+        }
+        free(cxml);
+        cxml = NULL;
+    }
+
+    /* 2. Read OPF and count <itemref> elements inside <spine>...</spine> */
+    if (opf_path[0] && fn_locate(uf, opf_path, 2) == 0 && fn_open_cur(uf) == 0) {
+        size_t cap = 65536;
+        const size_t max_opf = 2U * 1024U * 1024U;
+        opf = (char *)malloc(cap + 1);
+        size_t total = 0;
+        if (opf) {
+            int n;
+            while (total < max_opf) {
+                if (total + 16384 > cap) {
+                    size_t ncap = cap * 2;
+                    if (ncap > max_opf) ncap = max_opf;
+                    char *np = (char *)realloc(opf, ncap + 1);
+                    if (!np) break;
+                    opf = np;
+                    cap = ncap;
+                }
+                n = fn_read_cur(uf, opf + total, (unsigned)(cap - total));
+                if (n <= 0) break;
+                total += (size_t)n;
+            }
+            opf[total] = '\0';
+
+            const char *end = opf + total;
+            const char *spine_start = NULL;
+            const char *spine_end = end;
+            for (const char *p = opf; p < end; ++p) {
+                if (*p == '<' && xml_is_tag_match(p, end, "spine", 0)) {
+                    spine_start = strchr(p, '>');
+                    if (spine_start) spine_start++;
+                    break;
+                }
+            }
+            if (spine_start) {
+                for (const char *p = spine_start; p < end; ++p) {
+                    if (*p == '<' && xml_is_tag_match(p, end, "spine", 1)) {
+                        spine_end = p;
+                        break;
+                    }
+                }
+                for (const char *p = spine_start; p < spine_end; ++p) {
+                    if (*p == '<' && xml_is_tag_match(p, spine_end, "itemref", 0)) {
+                        spine_count++;
+                    }
+                }
+            }
+            free(opf);
+        }
+        fn_close_cur(uf);
+    }
+
+    fn_close(uf);
+    dlclose(lib);
+    return spine_count;
+}
+
+int bs_compute_end_position(const char *path,
+                            const char *ext,
+                            int npage,
+                            char *out,
+                            int out_sz)
+{
+    if (!out || out_sz < 32) return -1;
+    out[0] = '\0';
+
+    char low_ext[16] = "";
+    if (ext && *ext) {
+        size_t i = 0;
+        while (ext[i] && i + 1 < sizeof(low_ext)) {
+            low_ext[i] = (char)tolower((unsigned char)ext[i]);
+            i++;
+        }
+        low_ext[i] = '\0';
+    } else if (path && *path) {
+        const char *dot = strrchr(path, '.');
+        if (dot && dot[1]) {
+            size_t i = 0;
+            while (dot[1 + i] && i + 1 < sizeof(low_ext)) {
+                low_ext[i] = (char)tolower((unsigned char)dot[1 + i]);
+                i++;
+            }
+            low_ext[i] = '\0';
+        }
+    }
+
+    if (strcmp(low_ext, "pdf") == 0) {
+        int page = (npage > 0) ? npage : 100;
+        snprintf(out, (size_t)out_sz, "#pdfloc(0,%d)", page);
+        return 0;
+    }
+    if (strcmp(low_ext, "epub") == 0 && path && *path) {
+        int n = epub_count_spine_items(path);
+        if (n > 0) {
+            snprintf(out, (size_t)out_sz, "pbr:/webkit?##epubcfi(/6/%d!/4/2/1)", 2 * n);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+int bs_ensure_book_end_position(const char *explorer_path,
+                                long long book_id,
+                                const char *full_path,
+                                const char *ext,
+                                int npage)
+{
+    if (!explorer_path || !*explorer_path || book_id <= 0 || !full_path || !*full_path)
+        return -1;
+
+    char pos_buf[128];
+    if (bs_compute_end_position(full_path, ext, npage, pos_buf, (int)sizeof(pos_buf)) != 0)
+        return -1;
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        return -1;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    int ok = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(db,
+            "UPDATE books_settings SET position = ?1, position_ts = strftime('%s','now')"
+            " WHERE bookid = ?2 AND profileid = 1 AND IFNULL(completed,0) = 1"
+            "   AND length(IFNULL(position,'')) = 0",
+            -1, &st, NULL) == SQLITE_OK && st) {
+        sqlite3_bind_text(st, 1, pos_buf, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, book_id);
+        if (sqlite3_step(st) == SQLITE_DONE) ok = 1;
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(db);
+    return ok ? 0 : -1;
+}
+
+int bs_fill_completed_end_positions(const char *explorer_path)
+{
+    if (!explorer_path || !*explorer_path) return 0;
+
+    typedef struct {
+        long long book_id;
+        long long mtime;
+        char path[1024];
+        char ext[16];
+        int npage;
+    } end_pos_cand;
+
+    /* Small in-memory skip cache so corrupt/unsupported EPUBs are not re-parsed every 60s. */
+    typedef struct {
+        long long book_id;
+        long long mtime;
+    } end_pos_fail_entry;
+    static end_pos_fail_entry fail_cache[64];
+    static size_t fail_count = 0;
+
+    sqlite3 *rdb = NULL;
+    if (sqlite3_open_v2(explorer_path, &rdb, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !rdb) {
+        if (rdb) sqlite3_close(rdb);
+        return 0;
+    }
+    sqlite3_busy_timeout(rdb, 1000);
+
+    end_pos_cand *cands = NULL;
+    size_t count = 0, cap = 0;
+    sqlite3_stmt *sel = NULL;
+    const char *sql =
+        "SELECT s.bookid, IFNULL(fo.name,'') || '/' || IFNULL(f.filename,''),"
+        "       lower(IFNULL(f.ext,'')), IFNULL(s.npage,0)"
+        " FROM books_settings s"
+        " JOIN files f ON f.book_id = s.bookid AND f.storageid = 1"
+        " JOIN storages st ON st.id = f.storageid AND st.type = 1"
+        " LEFT JOIN folders fo ON fo.id = f.folder_id"
+        " WHERE s.profileid = 1 AND IFNULL(s.completed,0) = 1"
+        "   AND length(IFNULL(s.position,'')) = 0";
+    if (sqlite3_prepare_v2(rdb, sql, -1, &sel, NULL) == SQLITE_OK && sel) {
+        while (sqlite3_step(sel) == SQLITE_ROW) {
+            const char *p = (const char *)sqlite3_column_text(sel, 1);
+            const char *e = (const char *)sqlite3_column_text(sel, 2);
+            if (!p || !*p) continue;
+            long long bid = sqlite3_column_int64(sel, 0);
+            struct stat st;
+            if (stat(p, &st) != 0) continue;
+            long long mtime = (long long)st.st_mtime;
+            int skip = 0;
+            for (size_t fi = 0; fi < fail_count; ++fi) {
+                if (fail_cache[fi].book_id == bid && fail_cache[fi].mtime == mtime) {
+                    skip = 1;
+                    break;
+                }
+            }
+            if (skip) continue;
+            if (count == cap) {
+                size_t nc = cap ? cap * 2 : 16;
+                end_pos_cand *nr = (end_pos_cand *)realloc(cands, nc * sizeof(*nr));
+                if (!nr) break;
+                cands = nr;
+                cap = nc;
+            }
+            cands[count].book_id = bid;
+            cands[count].mtime = mtime;
+            snprintf(cands[count].path, sizeof(cands[count].path), "%s", p);
+            snprintf(cands[count].ext, sizeof(cands[count].ext), "%s", e ? e : "");
+            cands[count].npage = sqlite3_column_int(sel, 3);
+            count++;
+        }
+        sqlite3_finalize(sel);
+    }
+    sqlite3_close(rdb);
+
+    if (count == 0) {
+        free(cands);
+        return 0;
+    }
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        free(cands);
+        return 0;
+    }
+    sqlite3_busy_timeout(db, 2000);
+    int updated = 0;
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_stmt *up = NULL;
+        if (sqlite3_prepare_v2(db,
+                "UPDATE books_settings SET position = ?1, position_ts = strftime('%s','now')"
+                " WHERE bookid = ?2 AND profileid = 1 AND IFNULL(completed,0) = 1"
+                "   AND length(IFNULL(position,'')) = 0",
+                -1, &up, NULL) == SQLITE_OK && up) {
+            for (size_t i = 0; i < count; ++i) {
+                char pos_buf[128];
+                if (bs_compute_end_position(cands[i].path, cands[i].ext, cands[i].npage,
+                                            pos_buf, (int)sizeof(pos_buf)) != 0) {
+                    size_t fi;
+                    int found = 0;
+                    for (fi = 0; fi < fail_count; ++fi) {
+                        if (fail_cache[fi].book_id == cands[i].book_id) {
+                            fail_cache[fi].mtime = cands[i].mtime;
+                            found = 1;
+                            break;
+                        }
+                    }
+                    if (!found && fail_count < 64) {
+                        fail_cache[fail_count].book_id = cands[i].book_id;
+                        fail_cache[fail_count].mtime = cands[i].mtime;
+                        fail_count++;
+                    }
+                    continue;
+                }
+                sqlite3_reset(up);
+                sqlite3_bind_text(up, 1, pos_buf, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_int64(up, 2, cands[i].book_id);
+                if (sqlite3_step(up) == SQLITE_DONE && sqlite3_changes(db) > 0)
+                    updated++;
+            }
+            sqlite3_finalize(up);
+        }
+        sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
+    }
+    sqlite3_close(db);
+    free(cands);
+    return updated;
 }

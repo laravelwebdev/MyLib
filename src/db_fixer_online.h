@@ -28,6 +28,8 @@ typedef struct {
 
 int bs_ensure_explorer_triggers(const char *explorer_path);
 
+void bs_db_fix_set_cancel_flag(volatile int *flag);
+
 int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
                              const char *storage_root, int flags,
                              bs_db_fix_progress_cb cb, bs_db_fix_result *out);
@@ -58,6 +60,20 @@ int bs_register_local_book_file(const char *explorer_path,
                                 long long book_id,
                                 const char *fast_hash,
                                 const char *full_path);
+
+int bs_compute_end_position(const char *path,
+                            const char *ext,
+                            int npage,
+                            char *out,
+                            int out_sz);
+
+int bs_ensure_book_end_position(const char *explorer_path,
+                                long long book_id,
+                                const char *full_path,
+                                const char *ext,
+                                int npage);
+
+int bs_fill_completed_end_positions(const char *explorer_path);
 
 #ifdef __cplusplus
 }
