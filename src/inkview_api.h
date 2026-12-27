@@ -161,12 +161,24 @@ static constexpr int VALIGN_MIDDLE = 0x20;
 static constexpr int DOTS          = 0x100;
 static constexpr int IMAGE_BW      = 0;
 
-static constexpr int BLACK    = 0x000000;
-static constexpr int DGRAY    = 0x555555;
-static constexpr int MGRAY    = 0x888888;
-static constexpr int LGRAY    = 0xDCDCDC;
-static constexpr int BG_CARD  = 0xF8F8F8;
-static constexpr int BG_COVER = 0xF2F2F2;
-static constexpr int WHITE    = 0xFFFFFF;
+static constexpr int BLACK        = 0x000000;
+static constexpr int DGRAY        = 0x555555;
+static constexpr int MGRAY        = 0x888888;
+static constexpr int BORDER_BAR   = 0xB8B8B8;
+static constexpr int BORDER_PRESS = 0xC0C0C0;
+static constexpr int GRAY_BAR_ALT = 0xC8C8C8;
+static constexpr int GRAY_BAR     = 0xCCCCCC;
+static constexpr int BORDER_CARD  = 0xD8D8D8;
+static constexpr int LGRAY        = 0xDCDCDC;
+static constexpr int BORDER_LIGHT = 0xE2E2E2;
+static constexpr int DIVIDER_SOFT = 0xE5E5E5;
+static constexpr int BG_PILL_ALT  = 0xE8E8E8;
+static constexpr int DIVIDER_LIGHT= 0xEAEAEA;
+static constexpr int BG_MUTED     = 0xECECEC;
+static constexpr int BG_COVER     = 0xF2F2F2;
+static constexpr int BG_ACTIVE    = 0xF3F3F3;
+static constexpr int BG_SUBTLE    = 0xF5F5F5;
+static constexpr int BG_CARD      = 0xF8F8F8;
+static constexpr int WHITE        = 0xFFFFFF;
 
 #endif /* MYLIB_INKVIEW_API_H */

@@ -52,8 +52,8 @@ static void draw_collection_popup(int W, int dock_y) {
                 }
             }
             r_coll_rows[i] = {px + 38, ry + i * row_h, pw - 76, row_h};
-            if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y + 1, r_coll_rows[i].w, row_h - 2, 0xF5F5F5);
-            DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, 0xEAEAEA);
+            if (in_coll) FillArea(r_coll_rows[i].x, r_coll_rows[i].y + 1, r_coll_rows[i].w, row_h - 2, BG_SUBTLE);
+            DrawLine(r_coll_rows[i].x, r_coll_rows[i].y + row_h, r_coll_rows[i].x + r_coll_rows[i].w, r_coll_rows[i].y + row_h, DIVIDER_LIGHT);
             int cb_sz = 44;
             int cb_x = r_coll_rows[i].x + 14;
             int cb_y = r_coll_rows[i].y + (row_h - cb_sz) / 2;
@@ -106,16 +106,16 @@ static void draw_detail_related_cards(int W, int top_y, int card_h, int idx) {
         else std::snprintf(cbuf, sizeof(cbuf), "—");
 
         if (active) {
-            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xC0C0C0);
-            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, 0xE8E8E8);
+            fill_round_rect(cx, top_y, card_w, card_h, 14, BORDER_PRESS);
+            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, BG_PILL_ALT);
             SetFont(f_hdr, BLACK);
             DrawTextRect(cx + 28, top_y + 18, card_w - 80, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
             SetFont(f_small, DGRAY);
             DrawTextRect(cx + 28, top_y + 72, card_w - 80, 36, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             draw_chevron_right(cx + card_w - 32, top_y + card_h / 2, 10, DGRAY);
         } else {
-            fill_round_rect(cx, top_y, card_w, card_h, 14, 0xE2E2E2);
-            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, 0xF5F5F5);
+            fill_round_rect(cx, top_y, card_w, card_h, 14, BORDER_LIGHT);
+            fill_round_rect(cx + 2, top_y + 2, card_w - 4, card_h - 4, 12, BG_SUBTLE);
             SetFont(f_hdr, MGRAY);
             DrawTextRect(cx + 28, top_y + 18, card_w - 56, 52, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
             SetFont(f_small, MGRAY);
@@ -152,7 +152,7 @@ static void draw_detail_desc_section(int W, int dock_y, int idx, int syn_y) {
         if (g_desc_max_scroll > 0) {
             int sb_x = W - mx + 10;
             int sb_h = vis_lines * line_h;
-            fill_round_rect(sb_x, syn_top, 6, sb_h, 3, 0xE2E2E2);
+            fill_round_rect(sb_x, syn_top, 6, sb_h, 3, BORDER_LIGHT);
             int th_h = std::max(44, (sb_h * vis_lines) / total_lines);
             int th_y = syn_top + ((sb_h - th_h) * g_desc_scroll_line) / g_desc_max_scroll;
             fill_round_rect(sb_x, th_y, 6, th_h, 3, BLACK);
