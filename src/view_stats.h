@@ -83,7 +83,7 @@ static void draw_page_dots(int W, int dock_y, int active) {
     int start_x = W / 2 - 36;
     for (int i = 0; i < 4; ++i) {
         int dx = start_x + i * 24;
-        DrawCircle(dx, dy, (i == active) ? 6 : 4, (i == active) ? BLACK : 0xCCCCCC);
+        DrawCircle(dx, dy, (i == active) ? 6 : 4, (i == active) ? BLACK : GRAY_BAR);
     }
 }
 
@@ -114,8 +114,8 @@ static void draw_streak_page(int W, int dock_y) {
     int cy = y + 92;
     int card_h = 164;
     fill_round_rect(mx, cy, cw, card_h, 12, BG_CARD);
-    DrawRect(mx, cy, cw, card_h, 0xE2E2E2);
-    DrawLine(W / 2, cy + 28, W / 2, cy + card_h - 28, 0xDCDCDC);
+    DrawRect(mx, cy, cw, card_h, BORDER_LIGHT);
+    DrawLine(W / 2, cy + 28, W / 2, cy + card_h - 28, LGRAY);
 
     char cur_buf[16], best_buf[16], best_lbl[48];
     std::snprintf(cur_buf, sizeof(cur_buf), "%d", g_year_stats.current_streak);
@@ -182,7 +182,7 @@ static void draw_streak_page(int W, int dock_y) {
                 DrawCircle(cx + cell / 2, cy + cell / 2, std::max(4, cell / 5), WHITE);
             }
         } else {
-            fill_round_rect(cx, cy, cell, cell, rad, 0xE2E2E2);
+            fill_round_rect(cx, cy, cell, cell, rad, BORDER_LIGHT);
         }
 
         int mm = 1, dd = 1;
@@ -210,7 +210,7 @@ static void draw_streak_page(int W, int dock_y) {
     int total_lw = 28 + 12 + 120 + 48 + 28 + 12 + 72 + 48 + 28 + 12 + 170;
     int lx = (W - total_lw) / 2;
 
-    fill_round_rect(lx, leg_y + 4, 28, 28, 5, 0xE2E2E2);
+    fill_round_rect(lx, leg_y + 4, 28, 28, 5, BORDER_LIGHT);
     SetFont(f_small, MGRAY);
     DrawString(lx + 40, leg_y + 2, "not read");
 
@@ -268,7 +268,7 @@ static void draw_calendar_page(int W, int dock_y) {
         int cx = mx + col * cw;
         int cy = gy + row * ch;
         r_cal_days[d - 1] = {cx, cy, cw, ch};
-        DrawRect(cx, cy, cw, ch, 0xDCDCDC);
+        DrawRect(cx, cy, cw, ch, LGRAY);
 
         char dbuf[16];
         std::snprintf(dbuf, sizeof(dbuf), "%d", d);
@@ -315,7 +315,7 @@ static void draw_calendar_page(int W, int dock_y) {
 
     // Subtle summary footer below calendar grid (aligned bottom right above page dots)
     int sum_y = dock_y - 96;
-    DrawLine(mx, sum_y, W - mx, sum_y, 0xEAEAEA);
+    DrawLine(mx, sum_y, W - mx, sum_y, DIVIDER_LIGHT);
     char sbuf[96];
     std::snprintf(sbuf, sizeof(sbuf), "%d reading day%s  •  %s total",
                   cal_days_read, cal_days_read == 1 ? "" : "s", format_duration(cal_total_secs).c_str());
@@ -371,9 +371,9 @@ static void draw_year_page(int W, int dock_y) {
         DrawTextRect(mx, ry, 92, bar_h, kMonthShort[m], ALIGN_LEFT | VALIGN_MIDDLE);
 
         const auto &books = g_year_books.month_books[m];
-        int bar_col = books.empty() ? 0xECECEC : 0xCCCCCC;
+        int bar_col = books.empty() ? BG_MUTED : GRAY_BAR;
         FillArea(bar_x, ry, bar_w, bar_h, bar_col);
-        DrawRect(bar_x, ry, bar_w, bar_h, books.empty() ? 0xE2E2E2 : 0xB8B8B8);
+        DrawRect(bar_x, ry, bar_w, bar_h, books.empty() ? BORDER_LIGHT : BORDER_BAR);
 
         int cov_h = bar_h - 10;
         int cov_w = (cov_h * 2) / 3;
@@ -436,7 +436,7 @@ static void draw_overview_page(int W, int dock_y) {
     const char *kpi_lbls[3] = {"Read today", "Min / session", "Pages / h"};
     for (int i = 0; i < 3; ++i) {
         int kx = mx + i * col_w;
-        if (i > 0) DrawLine(kx - 16, ky + 10, kx - 16, ky + 114, 0xE2E2E2);
+        if (i > 0) DrawLine(kx - 16, ky + 10, kx - 16, ky + 114, BORDER_LIGHT);
         SetFont(f_hdr, BLACK);
         DrawString(kx + (i > 0 ? 18 : 0), ky + 12, kpi_vals[i].c_str());
         SetFont(f_small, MGRAY);
@@ -447,7 +447,7 @@ static void draw_overview_page(int W, int dock_y) {
     int c2_y = ky + 156;
     int c2_h = 330;
     fill_round_rect(mx, c2_y, cw, c2_h, 14, BG_CARD);
-    DrawRect(mx, c2_y, cw, c2_h, 0xE2E2E2);
+    DrawRect(mx, c2_y, cw, c2_h, BORDER_LIGHT);
 
     SetFont(f_label, MGRAY);
     DrawString(mx + 44, c2_y + 28, "LIBRARY PROGRESS");
@@ -493,7 +493,7 @@ static void draw_overview_page(int W, int dock_y) {
     DrawString(mx, c3_y, "LAST 7 DAYS");
     SetFont(f_tiny, MGRAY);
     DrawTextRect(W - mx - 260, c3_y - 4, 260, 32, avg_buf, ALIGN_RIGHT | VALIGN_MIDDLE);
-    DrawLine(mx, c3_y + 36, W - mx, c3_y + 36, 0xEAEAEA);
+    DrawLine(mx, c3_y + 36, W - mx, c3_y + 36, DIVIDER_LIGHT);
 
     int bar_w = 104;
     int bar_gap = (cw - bar_w * 7) / 6;
@@ -503,7 +503,7 @@ static void draw_overview_page(int W, int dock_y) {
         int bx = mx + i * (bar_w + bar_gap);
         int bh = static_cast<int>((g_stats.daily_secs[i] * max_bh) / max_sec);
         if (bh < 12) bh = 12;
-        fill_round_rect(bx, bar_base - bh, bar_w, bh, 8, (i == 6) ? BLACK : 0xC8C8C8);
+        fill_round_rect(bx, bar_base - bh, bar_w, bh, 8, (i == 6) ? BLACK : GRAY_BAR_ALT);
         SetFont(f_small, (i == 6) ? BLACK : MGRAY);
         DrawTextRect(bx, bar_base + 16, bar_w, 34, g_stats.daily_labels[i], ALIGN_CENTER | VALIGN_MIDDLE);
         if ((i == peak_i || i == 6) && g_stats.daily_secs[i] > 0) {
@@ -516,7 +516,7 @@ static void draw_overview_page(int W, int dock_y) {
     // Bottom streak highlight pill
     int sp_y = dock_y - 126;
     fill_round_rect(mx, sp_y, cw, 76, 10, BG_CARD);
-    DrawRect(mx, sp_y, cw, 76, 0xE2E2E2);
+    DrawRect(mx, sp_y, cw, 76, BORDER_LIGHT);
     char sl[64], sr[64];
     std::snprintf(sl, sizeof(sl), "Current streak: %d day%s", g_year_stats.current_streak, g_year_stats.current_streak == 1 ? "" : "s");
     std::snprintf(sr, sizeof(sr), "Best: %d day%s", g_year_stats.best_streak, g_year_stats.best_streak == 1 ? "" : "s");

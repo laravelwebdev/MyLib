@@ -25,8 +25,8 @@ static void draw_sync_options_modal(int W, int dock_y) {
     int ry0 = py + 96;
     for (int i = 0; i < 3; ++i) {
         r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
-        if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, 0xF5F5F5);
-        DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, 0xEAEAEA);
+        if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, BG_SUBTLE);
+        DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, DIVIDER_LIGHT);
         int cb_sz = 44;
         int cb_x = r_sync_opts[i].x + 16;
         int cb_y = r_sync_opts[i].y + (row_h - cb_sz) / 2;
@@ -176,7 +176,7 @@ static void draw_filter_hub_view(int W, int dock_y) {
             SetFont(f_small, WHITE);
             DrawTextRect(cx + 22, cy + 92, card_w - 44, 40, kLabels[i], ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         } else {
-            fill_round_rect(cx, cy, card_w, card_h, 14, 0xD8D8D8);
+            fill_round_rect(cx, cy, card_w, card_h, 14, BORDER_CARD);
             fill_round_rect(cx + 2, cy + 2, card_w - 4, card_h - 4, 12, BG_CARD);
             SetFont(f_hdr, BLACK);
             DrawTextRect(cx + 22, cy + 28, card_w - 44, 56, cbuf, ALIGN_LEFT | VALIGN_MIDDLE);
@@ -214,11 +214,11 @@ static void draw_filter_hub_view(int W, int dock_y) {
     for (int i = 0; i < 4; ++i) {
         int ry = box_y + i * row_h;
         r_fhub_lib[i] = {mx, ry, cw, row_h};
-        if (i > 0) DrawLine(mx + 28, ry, mx + cw - 28, ry, 0xE5E5E5);
+        if (i > 0) DrawLine(mx + 28, ry, mx + cw - 28, ry, DIVIDER_SOFT);
         bool is_cur = (lib_kinds[i] == 5 && g_active_cat_key.rfind("COLLECTION: ", 0) == 0) ||
                       (lib_kinds[i] == 2 && g_active_cat_key.rfind("SERIES: ", 0) == 0) ||
                       (lib_kinds[i] == 3 && g_active_cat_key.rfind("AUTHOR: ", 0) == 0);
-        if (is_cur) FillArea(mx + 1, ry + 1, cw - 2, row_h - 2, 0xF3F3F3);
+        if (is_cur) FillArea(mx + 1, ry + 1, cw - 2, row_h - 2, BG_ACTIVE);
 
         char cbuf[24];
         std::snprintf(cbuf, sizeof(cbuf), "%d", lib_counts[i]);
@@ -272,9 +272,9 @@ static void draw_category_list_view(int W, int dock_y) {
             r_catlist_rows[i] = {0, ry, W - 20, row_h};
             bool sel = (ce.key == g_active_cat_key);
             if (sel) {
-                FillArea(0, ry + 1, W - 18, row_h - 2, 0xEAEAEA);
+                FillArea(0, ry + 1, W - 18, row_h - 2, DIVIDER_LIGHT);
             }
-            DrawLine(mx, ry + row_h - 1, W - mx, ry + row_h - 1, 0xDCDCDC);
+            DrawLine(mx, ry + row_h - 1, W - mx, ry + row_h - 1, LGRAY);
 
             char cntb[32];
             std::snprintf(cntb, sizeof(cntb), "%d book%s", ce.count, ce.count == 1 ? "" : "s");
@@ -297,7 +297,7 @@ static void draw_category_list_view(int W, int dock_y) {
         int sb_x = W - 14;
         int sb_y = list_top + 12;
         int sb_h = list_h - 24;
-        fill_round_rect(sb_x, sb_y, 6, sb_h, 3, 0xE2E2E2);
+        fill_round_rect(sb_x, sb_y, 6, sb_h, 3, BORDER_LIGHT);
         int th_h = std::max(60, sb_h / total_pages);
         int th_y = sb_y + ((sb_h - th_h) * g_catlist_page) / (total_pages - 1);
         fill_round_rect(sb_x, th_y, 6, th_h, 3, DGRAY);
@@ -339,6 +339,7 @@ static void draw_ui() {
     int H = ScreenHeight();
     if (W <= 0 || W > 2000) W = 1264;
     if (H <= 0 || H > 2000) H = 1680;
+    if (g_dark_mode) FillArea(0, 0, W, H, WHITE);
 
     // Native PocketBook top panel (exact match to bookshelf.app: DrawPanel(0, 0, 0, -1))
     DrawPanel(nullptr, nullptr, nullptr, -1);
@@ -418,7 +419,7 @@ static void draw_ui() {
     int pill_h = 46;
     int pill_x = search_cx - btn_r - 22 - pill_w;
     int pill_y = btn_cy - pill_h / 2;
-    FillArea(pill_x, pill_y, pill_w, pill_h, 0xF5F5F5);
+    FillArea(pill_x, pill_y, pill_w, pill_h, BG_SUBTLE);
     DrawRect(pill_x, pill_y, pill_w, pill_h, LGRAY);
     DrawTextRect(pill_x, pill_y, pill_w, pill_h, cbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 

@@ -551,18 +551,9 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
         draw_progress_bar(x + 1, by, w - 2, bar_h, pct);
     }
 
-    // Full-height left spine ribbon for permanently Finished books
+    // Top-left bookmark with checkmark for permanently Finished books
     if (b.first_finished_ts > 0) {
-        int rw = hero ? 38 : 28;
-        FillArea(x, y, rw, h, BLACK);
-        DrawLine(x + rw, y, x + rw, y + h, WHITE);
-        SetFont(f_label, WHITE);
-        static const char *kFinLetters[8] = {"F", "I", "N", "I", "S", "H", "E", "D"};
-        int lh = hero ? 44 : 32;
-        int ly0 = y + std::max(6, (h - lh * 8) / 2);
-        for (int li = 0; li < 8; ++li) {
-            DrawTextRect(x, ly0 + li * lh, rw, lh, kFinLetters[li], ALIGN_CENTER | VALIGN_MIDDLE);
-        }
+        draw_finished_bookmark(x + (hero ? 18 : 10), y, hero);
     }
 
     // Favorite star badge in top-right corner (matching Home header button style)
@@ -1139,6 +1130,29 @@ static void resume_refresh_once() {
     }
 }
 
+static void sync_system_theme(bool force = false) {
+    typedef int (*inv_get_fn)(void);
+    typedef void (*panel_inv_fn)(int);
+    static bool s_probed = false;
+    static inv_get_fn s_is_inverted = nullptr;
+    static panel_inv_fn s_set_panel_inv = nullptr;
+    if (!s_probed) {
+        s_probed = true;
+        void *lib = dlopen("libinkview.so", RTLD_LAZY);
+        if (lib) {
+            s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "hw_is_screen_mode_inverted"));
+            s_set_panel_inv = reinterpret_cast<panel_inv_fn>(dlsym(lib, "SetPanelInvert"));
+        }
+    }
+    bool dark = (s_is_inverted && s_is_inverted() != 0);
+    if (force || dark != g_dark_mode) {
+        apply_theme_colors(dark);
+        clear_icon_btn_cache();
+        clear_donut_ring_cache();
+        if (s_set_panel_inv) s_set_panel_inv(dark ? 1 : 0);
+    }
+}
+
 static int main_handler(int type, int par1, int par2) {
     if (g_sync_in_progress && (type == EVT_POINTERDOWN || type == EVT_POINTERUP ||
                                type == EVT_POINTERMOVE || type == EVT_KEYPRESS)) {
@@ -1150,6 +1164,7 @@ static int main_handler(int type, int par1, int par2) {
         dbg_log("EVT_INIT start");
         SetPanelType(1);
         SetPanelSeparatorEnabled(0);
+        sync_system_theme(true);
         load_app_fonts();
 
         std::srand(static_cast<unsigned int>(std::time(nullptr)) ^ static_cast<unsigned int>(getpid()));
@@ -1178,6 +1193,7 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_FOREGROUND:
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
+        sync_system_theme();
         refresh_if_db_changed();
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
@@ -1188,6 +1204,7 @@ static int main_handler(int type, int par1, int par2) {
         ClearTimer(resume_refresh_once);
         break;
     case EVT_REPAINT:
+        sync_system_theme();
         refresh_if_db_changed();
         draw_ui();
         break;
