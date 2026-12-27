@@ -209,7 +209,7 @@ static void upsert_book(tracker *t, const pb_state *s)
         "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
         "  completed = excluded.completed,"
         "  completed_ts = CASE"
-        "    WHEN excluded.completed = 0 THEN 0"
+        "    WHEN excluded.completed = 0 AND excluded.cpage = 0 THEN 0"
         "    WHEN IFNULL(books.completed, 0) = 1 AND IFNULL(books.completed_ts, 0) > 0 THEN books.completed_ts"
         "    WHEN excluded.completed_ts > 0 THEN excluded.completed_ts"
         "    ELSE books.completed_ts"

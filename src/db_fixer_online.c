@@ -3496,7 +3496,12 @@ int bs_ensure_book_end_position(const char *explorer_path,
     int ok = 0;
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(db,
-            "UPDATE books_settings SET position = ?1, position_ts = strftime('%s','now')"
+            "UPDATE books_settings SET position = ?1,"
+            " position_ts = CASE"
+            "   WHEN IFNULL(position_ts,0) > 0 THEN position_ts"
+            "   WHEN IFNULL(opentime,0) > 0 THEN opentime"
+            "   WHEN IFNULL(completed_ts,0) > 0 THEN completed_ts"
+            "   ELSE strftime('%s','now') END"
             " WHERE bookid = ?2 AND profileid = 1 AND IFNULL(completed,0) = 1"
             "   AND (length(IFNULL(position,'')) = 0"
             "        OR (position IN ('#pdfloc(0,100)', '#pdfloc(0,99)') AND IFNULL(npage,0) = 100))"
@@ -3604,7 +3609,12 @@ int bs_fill_completed_end_positions(const char *explorer_path)
     if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         sqlite3_stmt *up = NULL;
         if (sqlite3_prepare_v2(db,
-                "UPDATE books_settings SET position = ?1, position_ts = strftime('%s','now')"
+                "UPDATE books_settings SET position = ?1,"
+                " position_ts = CASE"
+                "   WHEN IFNULL(position_ts,0) > 0 THEN position_ts"
+                "   WHEN IFNULL(opentime,0) > 0 THEN opentime"
+                "   WHEN IFNULL(completed_ts,0) > 0 THEN completed_ts"
+                "   ELSE strftime('%s','now') END"
                 " WHERE bookid = ?2 AND profileid = 1 AND IFNULL(completed,0) = 1"
                 "   AND (length(IFNULL(position,'')) = 0"
                 "        OR (position IN ('#pdfloc(0,100)', '#pdfloc(0,99)') AND IFNULL(npage,0) = 100))"

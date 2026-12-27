@@ -293,13 +293,22 @@ static void draw_calendar_page(int W, int dock_y) {
                 DrawTextRect(cov_x, cov_y, cov_w, cov_h, init.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
             }
             if (books.size() > 1) {
-                int bx = cx + cw - 28;
-                int by = cy + ch - 28;
-                DrawCircle(bx, by, 22, BLACK);
+                size_t extra = books.size() - 1;
                 char pbuf[12];
-                std::snprintf(pbuf, sizeof(pbuf), "+%zu", books.size() - 1);
+                std::snprintf(pbuf, sizeof(pbuf), "+%zu", extra);
                 SetFont(f_label, WHITE);
-                DrawTextRect(bx - 22, by - 22, 44, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+                if (extra >= 10) {
+                    int pw = 62, ph = 42;
+                    int px = cx + cw - pw - 6;
+                    int py = cy + ch - ph - 6;
+                    fill_round_rect(px, py, pw, ph, ph / 2, BLACK);
+                    DrawTextRect(px, py, pw, ph, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+                } else {
+                    int bx = cx + cw - 28;
+                    int by = cy + ch - 28;
+                    DrawCircle(bx, by, 22, BLACK);
+                    DrawTextRect(bx - 22, by - 22, 44, 44, pbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+                }
             }
         }
     }
