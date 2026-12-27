@@ -551,18 +551,9 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
         draw_progress_bar(x + 1, by, w - 2, bar_h, pct);
     }
 
-    // Full-height left spine ribbon for permanently Finished books
+    // Top-left bookmark with checkmark for permanently Finished books
     if (b.first_finished_ts > 0) {
-        int rw = hero ? 38 : 28;
-        FillArea(x, y, rw, h, BLACK);
-        DrawLine(x + rw, y, x + rw, y + h, WHITE);
-        SetFont(f_label, WHITE);
-        static const char *kFinLetters[8] = {"F", "I", "N", "I", "S", "H", "E", "D"};
-        int lh = hero ? 44 : 32;
-        int ly0 = y + std::max(6, (h - lh * 8) / 2);
-        for (int li = 0; li < 8; ++li) {
-            DrawTextRect(x, ly0 + li * lh, rw, lh, kFinLetters[li], ALIGN_CENTER | VALIGN_MIDDLE);
-        }
+        draw_finished_bookmark(x + (hero ? 18 : 10), y, hero);
     }
 
     // Favorite star badge in top-right corner (matching Home header button style)

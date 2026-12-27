@@ -41,11 +41,12 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
     }
     size_t bytes = 8 + static_cast<size_t>(size) * static_cast<size_t>(size) + 16;
     ibitmap *bmp = static_cast<ibitmap *>(std::calloc(1, bytes));
-    if (!bmp) return;
+    if (!bmp) return nullptr;
     bmp->width = static_cast<unsigned short>(size);
     bmp->height = static_cast<unsigned short>(size);
     bmp->depth = 8;
     bmp->scanline = static_cast<unsigned short>(size);
+    int half = size / 2;
 
     unsigned char bg_g = static_cast<unsigned char>(bg_color & 0xFF);
     double sweep = (static_cast<double>(pct) / 100.0) * 2.0 * 3.14159265358979323846;
@@ -197,26 +198,25 @@ static inline void clear_icon_btn_cache() {
     g_icon_btn_cache_next = 0;
 }
 
-static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool inverted) {
+static inline ibitmap *get_circle_icon_bmp(int r, int kind, bool inverted) {
     // 4x4 supersampled 8-bit grayscale icon button (cached to avoid recomputing SDFs per frame)
     int size = r * 2 + 4;
-    int half = size / 2;
     for (int i = 0; i < 16; ++i) {
         if (g_icon_btn_cache[i].bmp &&
             g_icon_btn_cache[i].r == r &&
             g_icon_btn_cache[i].kind == kind &&
             g_icon_btn_cache[i].inverted == inverted) {
-            DrawBitmap(cx - half, cy - half, g_icon_btn_cache[i].bmp);
-            return;
+            return g_icon_btn_cache[i].bmp;
         }
     }
     size_t bytes = 8 + static_cast<size_t>(size) * static_cast<size_t>(size) + 16;
     ibitmap *bmp = static_cast<ibitmap *>(std::calloc(1, bytes));
-    if (!bmp) return;
+    if (!bmp) return nullptr;
     bmp->width = static_cast<unsigned short>(size);
     bmp->height = static_cast<unsigned short>(size);
     bmp->depth = 8;
     bmp->scanline = static_cast<unsigned short>(size);
+    int half = size / 2;
 
     const double pi = 3.14159265358979323846;
     const double stroke_w = (r >= 24) ? 2.2 : 1.8;
@@ -367,26 +367,103 @@ static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool in
             row[px] = static_cast<unsigned char>(shade);
         }
     }
-    DrawBitmap(cx - half, cy - half, bmp);
     IconBtnCacheEntry &slot = g_icon_btn_cache[g_icon_btn_cache_next];
     g_icon_btn_cache_next = (g_icon_btn_cache_next + 1) % 16;
     if (slot.bmp) std::free(slot.bmp);
     slot = {r, kind, inverted, bmp};
+    return bmp;
+}
+
+static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool inverted) {
+    ibitmap *bmp = get_circle_icon_bmp(r, kind, inverted);
+    if (!bmp) return;
+    int half = static_cast<int>(bmp->width) / 2;
+    DrawBitmap(cx - half, cy - half, bmp);
+}
+
+static inline void draw_circle_badge_masked(int cx, int cy, int r, int kind) {
+    ibitmap *bmp = get_circle_icon_bmp(r, kind, false);
+    if (!bmp) return;
+    DrawCircle(cx, cy, r + 2, WHITE);
+    int size = static_cast<int>(bmp->width);
+    int half = size / 2;
+    double r_lim = static_cast<double>(r) + 0.5;
+    for (int py = 0; py < size; ++py) {
+        const unsigned char *row = bmp->data + py * size;
+        double dy = static_cast<double>(py - half);
+        int px = 0;
+        while (px < size) {
+            double dx = static_cast<double>(px - half);
+            if (dx * dx + dy * dy > r_lim * r_lim) {
+                ++px;
+                continue;
+            }
+            unsigned char sh = row[px];
+            int run_start = px++;
+            while (px < size) {
+                double dx2 = static_cast<double>(px - half);
+                if (dx2 * dx2 + dy * dy > r_lim * r_lim || row[px] != sh) break;
+                ++px;
+            }
+            int col = (static_cast<int>(sh) << 16) | (static_cast<int>(sh) << 8) | static_cast<int>(sh);
+            FillArea(cx - half + run_start, cy - half + py, px - run_start, 1, col);
+        }
+    }
 }
 
 static inline void draw_reload_badge(int cx, int cy, int r) {
-    DrawCircle(cx, cy, r + 2, WHITE);
-    draw_circle_icon_btn(cx, cy, r, 2, false);
+    draw_circle_badge_masked(cx, cy, r, 2);
 }
 
 static inline void draw_favorite_badge(int cx, int cy, int r) {
-    DrawCircle(cx, cy, r + 2, WHITE);
-    draw_circle_icon_btn(cx, cy, r, 5, false);
+    draw_circle_badge_masked(cx, cy, r, 5);
 }
 
 static inline void draw_cloud_badge(int cx, int cy, int r) {
-    DrawCircle(cx, cy, r + 2, WHITE);
-    draw_circle_icon_btn(cx, cy, r, 6, false);
+    draw_circle_badge_masked(cx, cy, r, 6);
+}
+
+static inline void draw_finished_bookmark(int bx, int by, bool hero) {
+    int w = hero ? 48 : 34;
+    int h = hero ? 68 : 48;
+    int nh = hero ? 15 : 11;
+    int body_h = h - nh;
+
+    // Crisp white outer border so bookmark pops on dark covers
+    FillArea(bx - 2, by, w + 4, body_h + 1, WHITE);
+    for (int dy = 0; dy <= nh + 2; ++dy) {
+        int span = (dy <= nh) ? ((w / 2) * (nh - dy) / nh) : 0;
+        int lw = span + 2;
+        FillArea(bx - 2, by + body_h + dy, lw, 1, WHITE);
+        FillArea(bx + w - span, by + body_h + dy, lw, 1, WHITE);
+    }
+
+    // Solid black bookmark body + V-notch tails
+    FillArea(bx, by, w, body_h, BLACK);
+    for (int dy = 0; dy < nh; ++dy) {
+        int span = (w / 2) * (nh - dy) / nh;
+        if (span > 0) {
+            FillArea(bx, by + body_h + dy, span, 1, BLACK);
+            FillArea(bx + w - span, by + body_h + dy, span, 1, BLACK);
+        }
+    }
+
+    // Crisp white checkmark inside upper body
+    int x1 = bx + w * 23 / 100;
+    int y1 = by + body_h * 52 / 100;
+    int x2 = bx + w * 43 / 100;
+    int y2 = by + body_h * 74 / 100;
+    int x3 = bx + w * 78 / 100;
+    int y3 = by + body_h * 28 / 100;
+    int thick = hero ? 3 : 2;
+    for (int t = 0; t <= thick; ++t) {
+        DrawLine(x1, y1 + t, x2, y2 + t, WHITE);
+        DrawLine(x2, y2 + t, x3, y3 + t, WHITE);
+        if (t > 0) {
+            DrawLine(x1 + t, y1, x2 + t, y2, WHITE);
+            DrawLine(x2 + t, y2, x3 + t, y3, WHITE);
+        }
+    }
 }
 
 #endif /* MYLIB_UI_PRIMITIVES_H */
