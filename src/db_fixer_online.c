@@ -1349,9 +1349,10 @@ static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
 static void sync_readstat_with_redis(const char *url, const char *token,
                                      bs_db_fix_progress_cb cb)
 {
-    report_prog(cb, 97, "Syncing reading stats with Redis...");
+    report_prog(cb, 50, "Syncing reading stats with Redis...");
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
     char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
+    char *r_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:retired\"]");
 
     sqlite3 *sdb = NULL;
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &sdb,
@@ -1359,6 +1360,7 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         if (sdb) sqlite3_close(sdb);
         free(s_resp);
         free(b_resp);
+        free(r_resp);
         return;
     }
     sqlite3_busy_timeout(sdb, 5000);
@@ -1387,12 +1389,29 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         "  pages_start INTEGER,"
         "  pages_end INTEGER,"
         "  recovered INTEGER NOT NULL DEFAULT 0,"
-        "  PRIMARY KEY (fast_hash, start_time));";
+        "  PRIMARY KEY (fast_hash, start_time));"
+        "CREATE TABLE IF NOT EXISTS retired_hashes ("
+        "  old_hash TEXT PRIMARY KEY,"
+        "  new_hash TEXT NOT NULL,"
+        "  ts INTEGER NOT NULL DEFAULT 0);";
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
 
-    int s_ok = 0, b_ok = 0;
-    char *s_cmd = NULL, *b_cmd = NULL;
+    int s_ok = 0, b_ok = 0, r_ok = 0;
+    char *s_cmd = NULL, *b_cmd = NULL, *r_cmd = NULL;
     if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        const char *merge_retired_sql =
+            "INSERT INTO retired_hashes(old_hash, new_hash, ts) "
+            "SELECT lower(TRIM(json_extract(value,'$.old'))), "
+            "  lower(TRIM(json_extract(value,'$.new'))), "
+            "  IFNULL(json_extract(value,'$.ts'),0) "
+            "FROM json_each(?1) "
+            "WHERE length(TRIM(IFNULL(json_extract(value,'$.old'),''))) = 32 "
+            "  AND length(TRIM(IFNULL(json_extract(value,'$.new'),''))) = 32 "
+            "  AND lower(TRIM(json_extract(value,'$.old'))) != lower(TRIM(json_extract(value,'$.new'))) "
+            "ON CONFLICT(old_hash) DO UPDATE SET "
+            "  new_hash = excluded.new_hash, ts = excluded.ts "
+            "WHERE excluded.ts >= retired_hashes.ts;";
+
         const char *merge_sessions_sql =
             "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
             "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), json_extract(value,'$.start_time'), "
@@ -1430,8 +1449,50 @@ static void sync_readstat_with_redis(const char *url, const char *token,
             "  completed_ts = MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)), "
             "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));";
 
+        r_ok = merge_redis_json_into_readstat(sdb, r_resp, merge_retired_sql);
+        /* Flatten cross-device retired chains (e.g. A->B + B->C => A->C, B->C); bounded & cycle-safe */
+        for (int pass = 0; pass < 16; ++pass) {
+            if (sqlite3_exec(sdb,
+                    "UPDATE retired_hashes SET new_hash = ("
+                    "  SELECT r2.new_hash FROM retired_hashes r2"
+                    "  WHERE lower(r2.old_hash) = lower(retired_hashes.new_hash) LIMIT 1"
+                    ") WHERE lower(new_hash) IN (SELECT lower(old_hash) FROM retired_hashes)"
+                    "    AND lower(old_hash) != lower(("
+                    "  SELECT r2.new_hash FROM retired_hashes r2"
+                    "  WHERE lower(r2.old_hash) = lower(retired_hashes.new_hash) LIMIT 1));",
+                    NULL, NULL, NULL) != SQLITE_OK || sqlite3_changes(sdb) == 0) {
+                break;
+            }
+        }
         s_ok = merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql);
         b_ok = merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql);
+
+        /* Fold any retired old_hash rows from remote into their replacement new_hash and prune old_hash */
+        sqlite3_exec(sdb,
+            "INSERT INTO books(fast_hash, title, author, cover, cpage, npage, completed, completed_ts, last_seen)"
+            " SELECT r.new_hash, b.title, b.author, '1' || r.new_hash, b.cpage, b.npage, b.completed, b.completed_ts, b.last_seen"
+            " FROM books b JOIN retired_hashes r ON lower(b.fast_hash) = lower(r.old_hash)"
+            " WHERE 1=1"
+            " ON CONFLICT(fast_hash) DO UPDATE SET"
+            "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END,"
+            "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)),"
+            "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)),"
+            "  completed_ts = MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)),"
+            "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));"
+            "DELETE FROM books WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);"
+            "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered)"
+            " SELECT r.new_hash, s.start_time, s.end_time, s.active_seconds, s.pages_start, s.pages_end, s.recovered"
+            " FROM sessions s JOIN retired_hashes r ON lower(s.fast_hash) = lower(r.old_hash)"
+            " WHERE 1=1"
+            " ON CONFLICT(fast_hash, start_time) DO UPDATE SET"
+            "  end_time = MAX(sessions.end_time, excluded.end_time),"
+            "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds),"
+            "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start),"
+            "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END,"
+            "  recovered = MIN(sessions.recovered, excluded.recovered);"
+            "DELETE FROM sessions WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);",
+            NULL, NULL, NULL);
+
         /* Build push snapshots inside the same write transaction to prevent daemon interleaving. */
         if (s_ok) {
             push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:sessions",
@@ -1447,12 +1508,21 @@ static void sync_readstat_with_redis(const char *url, const char *token,
                 "  'cpage',cpage,'npage',npage,'completed',completed,"
                 "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;", &b_cmd);
         }
+        if (r_ok) {
+            push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:retired",
+                "SELECT IFNULL(json_group_array(json_object("
+                "  'old',old_hash,'new',new_hash,'ts',ts)), '[]') FROM retired_hashes;", &r_cmd);
+        }
         if (sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
             sqlite3_exec(sdb, "ROLLBACK", NULL, NULL, NULL);
+            free(s_cmd); s_cmd = NULL;
+            free(b_cmd); b_cmd = NULL;
+            free(r_cmd); r_cmd = NULL;
         }
     }
     free(s_resp);
     free(b_resp);
+    free(r_resp);
 
     sqlite3_close(sdb);
 
@@ -1465,6 +1535,295 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         char *r2 = upstash_post_cmd(url, token, b_cmd);
         free(r2);
         free(b_cmd);
+    }
+    if (r_cmd) {
+        char *r3 = upstash_post_cmd(url, token, r_cmd);
+        free(r3);
+        free(r_cmd);
+    }
+}
+
+/* ─── Two-way merge sync for explorer-3.db state (position, favorite, collections) ─── */
+
+static void sync_explorer_state_with_redis(const char *explorer_path,
+                                           const char *url, const char *token,
+                                           bs_db_fix_progress_cb cb)
+{
+    if (!explorer_path || !*explorer_path || !url || !*url || !token || !*token)
+        return;
+
+    report_prog(cb, 98, "Syncing positions, favorites & collections...");
+    char *resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:explorer:state\"]");
+    if (!resp || !*resp) {
+        free(resp);
+        return;
+    }
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
+        if (db) sqlite3_close(db);
+        free(resp);
+        return;
+    }
+    sqlite3_busy_timeout(db, 5000);
+
+    int valid = 0, has_err = 1, is_null_key = 0;
+    char *state_json = NULL;
+    {
+        sqlite3_stmt *est = NULL;
+        if (sqlite3_prepare_v2(db, "SELECT json_valid(?1), json_type(?1, '$.error')", -1, &est, NULL) == SQLITE_OK && est) {
+            sqlite3_bind_text(est, 1, resp, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(est) == SQLITE_ROW) {
+                valid = sqlite3_column_int(est, 0);
+                has_err = (sqlite3_column_type(est, 1) != SQLITE_NULL);
+            }
+            sqlite3_finalize(est);
+        }
+        if (valid && !has_err && sqlite3_prepare_v2(db, "SELECT json_extract(?1, '$.result')", -1, &est, NULL) == SQLITE_OK && est) {
+            sqlite3_bind_text(est, 1, resp, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(est) == SQLITE_ROW) {
+                int ct = sqlite3_column_type(est, 0);
+                if (ct == SQLITE_NULL) {
+                    is_null_key = 1;
+                } else if (ct == SQLITE_TEXT) {
+                    const char *txt = (const char *)sqlite3_column_text(est, 0);
+                    if (txt && txt[0] == '{') state_json = strdup(txt);
+                }
+            }
+            sqlite3_finalize(est);
+        }
+    }
+    free(resp);
+
+    if (!valid || has_err || (!is_null_key && !state_json)) {
+        free(state_json);
+        sqlite3_close(db);
+        return;
+    }
+
+    char *push_cmd = NULL;
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_stmt *find_b = NULL;
+        sqlite3_stmt *has_bs = NULL;
+        sqlite3_stmt *clr_cts = NULL;
+        sqlite3_prepare_v2(db, "SELECT book_id FROM books_fast_hashes WHERE fast_hash = ?1 LIMIT 1", -1, &find_b, NULL);
+        sqlite3_prepare_v2(db, "SELECT 1 FROM books_settings WHERE bookid = ?1 AND profileid = 1 LIMIT 1", -1, &has_bs, NULL);
+        sqlite3_prepare_v2(db, "UPDATE books_settings SET completed_ts = NULL WHERE bookid = ?1 AND profileid = 1 AND IFNULL(completed,0) = 0", -1, &clr_cts, NULL);
+
+        if (state_json && find_b) {
+            /* 1. Merge reading positions (last-write-wins by position_ts; never touches completed/cpage/npage) */
+            sqlite3_stmt *js = NULL, *up = NULL;
+            if (sqlite3_prepare_v2(db,
+                    "SELECT lower(IFNULL(json_extract(value,'$.fh'),'')),"
+                    " IFNULL(json_extract(value,'$.position'),''),"
+                    " IFNULL(json_extract(value,'$.ts'),0)"
+                    " FROM json_each(?1, '$.pos')", -1, &js, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db,
+                    "INSERT INTO books_settings(bookid, profileid, position, position_ts)"
+                    " VALUES(?1, 1, ?2, ?3)"
+                    " ON CONFLICT(bookid, profileid) DO UPDATE SET"
+                    "  position = excluded.position,"
+                    "  position_ts = excluded.position_ts"
+                    " WHERE length(IFNULL(excluded.position,'')) > 0"
+                    "  AND (excluded.position_ts > IFNULL(books_settings.position_ts,0)"
+                    "       OR (excluded.position_ts >= IFNULL(books_settings.position_ts,0)"
+                    "           AND length(IFNULL(books_settings.position,'')) = 0))",
+                    -1, &up, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(js, 1, state_json, -1, SQLITE_TRANSIENT);
+                while (sqlite3_step(js) == SQLITE_ROW) {
+                    const char *fh = (const char *)sqlite3_column_text(js, 0);
+                    const char *pos = (const char *)sqlite3_column_text(js, 1);
+                    long long ts = sqlite3_column_int64(js, 2);
+                    unsigned char hblob[16];
+                    if (!fh || !pos || !*pos || ts <= 0 || !parse_hex_blob16(fh, hblob)) continue;
+                    sqlite3_reset(find_b);
+                    sqlite3_bind_blob(find_b, 1, hblob, 16, SQLITE_TRANSIENT);
+                    if (sqlite3_step(find_b) != SQLITE_ROW) continue;
+                    long long bid = sqlite3_column_int64(find_b, 0);
+                    int had_row = 0;
+                    if (has_bs) {
+                        sqlite3_reset(has_bs);
+                        sqlite3_bind_int64(has_bs, 1, bid);
+                        if (sqlite3_step(has_bs) == SQLITE_ROW) had_row = 1;
+                    }
+                    sqlite3_reset(up);
+                    sqlite3_bind_int64(up, 1, bid);
+                    sqlite3_bind_text(up, 2, pos, -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(up, 3, ts);
+                    if (sqlite3_step(up) == SQLITE_DONE && !had_row && clr_cts) {
+                        sqlite3_reset(clr_cts);
+                        sqlite3_bind_int64(clr_cts, 1, bid);
+                        sqlite3_step(clr_cts);
+                    }
+                }
+            }
+            if (js) sqlite3_finalize(js);
+            if (up) sqlite3_finalize(up);
+
+            /* 2. Merge favorites (last-write-wins by favorite_ts) */
+            js = NULL; up = NULL;
+            if (sqlite3_prepare_v2(db,
+                    "SELECT lower(IFNULL(json_extract(value,'$.fh'),'')),"
+                    " IFNULL(json_extract(value,'$.v'),0),"
+                    " IFNULL(json_extract(value,'$.ts'),0)"
+                    " FROM json_each(?1, '$.fav')", -1, &js, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db,
+                    "INSERT INTO books_settings(bookid, profileid, favorite, favorite_ts)"
+                    " VALUES(?1, 1, ?2, ?3)"
+                    " ON CONFLICT(bookid, profileid) DO UPDATE SET"
+                    "  favorite = excluded.favorite,"
+                    "  favorite_ts = excluded.favorite_ts"
+                    " WHERE excluded.favorite_ts > IFNULL(books_settings.favorite_ts,0)",
+                    -1, &up, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(js, 1, state_json, -1, SQLITE_TRANSIENT);
+                while (sqlite3_step(js) == SQLITE_ROW) {
+                    const char *fh = (const char *)sqlite3_column_text(js, 0);
+                    int fav = sqlite3_column_int(js, 1) ? 1 : 0;
+                    long long ts = sqlite3_column_int64(js, 2);
+                    unsigned char hblob[16];
+                    if (!fh || ts <= 0 || !parse_hex_blob16(fh, hblob)) continue;
+                    sqlite3_reset(find_b);
+                    sqlite3_bind_blob(find_b, 1, hblob, 16, SQLITE_TRANSIENT);
+                    if (sqlite3_step(find_b) != SQLITE_ROW) continue;
+                    long long bid = sqlite3_column_int64(find_b, 0);
+                    int had_row = 0;
+                    if (has_bs) {
+                        sqlite3_reset(has_bs);
+                        sqlite3_bind_int64(has_bs, 1, bid);
+                        if (sqlite3_step(has_bs) == SQLITE_ROW) had_row = 1;
+                    }
+                    sqlite3_reset(up);
+                    sqlite3_bind_int64(up, 1, bid);
+                    sqlite3_bind_int(up, 2, fav);
+                    sqlite3_bind_int64(up, 3, ts);
+                    if (sqlite3_step(up) == SQLITE_DONE && !had_row && clr_cts) {
+                        sqlite3_reset(clr_cts);
+                        sqlite3_bind_int64(clr_cts, 1, bid);
+                        sqlite3_step(clr_cts);
+                    }
+                }
+            }
+            if (js) sqlite3_finalize(js);
+            if (up) sqlite3_finalize(up);
+
+            /* 3. Merge collections (last-write-wins by bookshelfs_books.ts; supports add/remove/delete) */
+            sqlite3_stmt *fs = NULL, *is = NULL, *us = NULL, *ub = NULL;
+            js = NULL;
+            if (sqlite3_prepare_v2(db,
+                    "SELECT lower(IFNULL(json_extract(value,'$.fh'),'')),"
+                    " IFNULL(json_extract(value,'$.name'),''),"
+                    " IFNULL(json_extract(value,'$.del'),0),"
+                    " IFNULL(json_extract(value,'$.ts'),0)"
+                    " FROM json_each(?1, '$.col')", -1, &js, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db, "SELECT id FROM bookshelfs WHERE name = ?1 COLLATE NOCASE LIMIT 1", -1, &fs, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db, "INSERT INTO bookshelfs(name, is_deleted, ts, uuid) VALUES(?1, ?2, ?3, ?4)", -1, &is, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 0, ts = MAX(IFNULL(ts,0), ?2) WHERE id = ?1", -1, &us, NULL) == SQLITE_OK &&
+                sqlite3_prepare_v2(db,
+                    "INSERT INTO bookshelfs_books(bookshelfid, bookid, ts, is_deleted)"
+                    " VALUES(?1, ?2, ?3, ?4)"
+                    " ON CONFLICT(bookshelfid, bookid) DO UPDATE SET"
+                    "  ts = excluded.ts,"
+                    "  is_deleted = excluded.is_deleted"
+                    " WHERE excluded.ts > IFNULL(bookshelfs_books.ts,0)",
+                    -1, &ub, NULL) == SQLITE_OK) {
+                sqlite3_bind_text(js, 1, state_json, -1, SQLITE_TRANSIENT);
+                while (sqlite3_step(js) == SQLITE_ROW) {
+                    const char *fh = (const char *)sqlite3_column_text(js, 0);
+                    const char *cname = (const char *)sqlite3_column_text(js, 1);
+                    int del = sqlite3_column_int(js, 2) ? 1 : 0;
+                    long long ts = sqlite3_column_int64(js, 3);
+                    unsigned char hblob[16];
+                    if (!fh || !cname || !*cname || ts <= 0 || !parse_hex_blob16(fh, hblob)) continue;
+                    sqlite3_reset(find_b);
+                    sqlite3_bind_blob(find_b, 1, hblob, 16, SQLITE_TRANSIENT);
+                    if (sqlite3_step(find_b) != SQLITE_ROW) continue;
+                    long long bid = sqlite3_column_int64(find_b, 0);
+
+                    long long sid = 0;
+                    sqlite3_reset(fs);
+                    sqlite3_bind_text(fs, 1, cname, -1, SQLITE_TRANSIENT);
+                    if (sqlite3_step(fs) == SQLITE_ROW) sid = sqlite3_column_int64(fs, 0);
+                    if (sid <= 0) {
+                        if (del) continue;
+                        char ubuf[64];
+                        snprintf(ubuf, sizeof(ubuf), "%08lX-%04X-7%03X-A%03X-%012llX",
+                                 (unsigned long)ts, (unsigned int)(bid & 0xFFFF),
+                                 (unsigned int)((ts >> 4) & 0x0FFF),
+                                 (unsigned int)((bid * 31) & 0x0FFF),
+                                 (unsigned long long)(ts * 1000003ULL + bid));
+                        sqlite3_reset(is);
+                        sqlite3_bind_text(is, 1, cname, -1, SQLITE_TRANSIENT);
+                        sqlite3_bind_int(is, 2, 0);
+                        sqlite3_bind_int64(is, 3, ts);
+                        sqlite3_bind_text(is, 4, ubuf, -1, SQLITE_TRANSIENT);
+                        if (sqlite3_step(is) == SQLITE_DONE) sid = sqlite3_last_insert_rowid(db);
+                    } else if (!del) {
+                        sqlite3_reset(us);
+                        sqlite3_bind_int64(us, 1, sid);
+                        sqlite3_bind_int64(us, 2, ts);
+                        sqlite3_step(us);
+                    }
+                    if (sid <= 0) continue;
+                    sqlite3_reset(ub);
+                    sqlite3_bind_int64(ub, 1, sid);
+                    sqlite3_bind_int64(ub, 2, bid);
+                    sqlite3_bind_int64(ub, 3, ts);
+                    sqlite3_bind_int(ub, 4, del);
+                    sqlite3_step(ub);
+                }
+            }
+            if (js) sqlite3_finalize(js);
+            if (fs) sqlite3_finalize(fs);
+            if (is) sqlite3_finalize(is);
+            if (us) sqlite3_finalize(us);
+            if (ub) sqlite3_finalize(ub);
+        }
+
+        if (clr_cts) sqlite3_finalize(clr_cts);
+        if (has_bs) sqlite3_finalize(has_bs);
+        if (find_b) sqlite3_finalize(find_b);
+
+        /* Build snapshot JSON inside the same transaction so push matches committed DB state */
+        const char *export_sql =
+            "SELECT json_object("
+            " 'pos', IFNULL((SELECT json_group_array(json_object('fh', fh, 'position', position, 'ts', ts)) FROM ("
+            "   SELECT lower(hex(bh.fast_hash)) AS fh, s.position AS position, IFNULL(s.position_ts,0) AS ts"
+            "   FROM books_settings s"
+            "   JOIN books_fast_hashes bh ON bh.book_id = s.bookid AND typeof(bh.fast_hash) = 'blob' AND length(bh.fast_hash) = 16"
+            "   WHERE s.profileid = 1 AND length(IFNULL(s.position,'')) > 0 AND IFNULL(s.position_ts,0) > 0"
+            " )), json('[]')),"
+            " 'fav', IFNULL((SELECT json_group_array(json_object('fh', fh, 'v', v, 'ts', ts)) FROM ("
+            "   SELECT lower(hex(bh.fast_hash)) AS fh, IFNULL(s.favorite,0) AS v, IFNULL(s.favorite_ts,0) AS ts"
+            "   FROM books_settings s"
+            "   JOIN books_fast_hashes bh ON bh.book_id = s.bookid AND typeof(bh.fast_hash) = 'blob' AND length(bh.fast_hash) = 16"
+            "   WHERE s.profileid = 1 AND IFNULL(s.favorite_ts,0) > 0"
+            " )), json('[]')),"
+            " 'col', IFNULL((SELECT json_group_array(json_object('fh', fh, 'name', name, 'del', del, 'ts', ts)) FROM ("
+            "   SELECT lower(hex(bh.fast_hash)) AS fh, sh.name AS name,"
+            "          CASE WHEN IFNULL(sh.is_deleted,0) != 0 OR IFNULL(sb.is_deleted,0) != 0 THEN 1 ELSE 0 END AS del,"
+            "          MAX(IFNULL(sb.ts,0), IFNULL(sh.ts,0)) AS ts"
+            "   FROM bookshelfs_books sb"
+            "   JOIN bookshelfs sh ON sh.id = sb.bookshelfid"
+            "   JOIN books_fast_hashes bh ON bh.book_id = sb.bookid AND typeof(bh.fast_hash) = 'blob' AND length(bh.fast_hash) = 16"
+            "   WHERE length(IFNULL(sh.name,'')) > 0 AND MAX(IFNULL(sb.ts,0), IFNULL(sh.ts,0)) > 0"
+            " )), json('[]'))"
+            ");";
+        push_readstat_table_to_redis_cmd(db, url, token, "mylib:explorer:state", export_sql, &push_cmd);
+
+        if (sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
+            sqlite3_exec(db, "ROLLBACK", NULL, NULL, NULL);
+            free(push_cmd);
+            push_cmd = NULL;
+        }
+    }
+
+    free(state_json);
+    sqlite3_close(db);
+
+    if (push_cmd) {
+        char *pr = upstash_post_cmd(url, token, push_cmd);
+        free(pr);
+        free(push_cmd);
     }
 }
 
@@ -1806,6 +2165,11 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         out->used_redis = 1;
     }
 
+    /* Pull & merge remote readstat before explorer-3.db restore so fresh progress applies on Sync #1. */
+    if (do_redis) {
+        sync_readstat_with_redis(url, token, cb);
+    }
+
     /* Back up and modify explorer-3.db only when DB operations are requested. */
     if (do_redis || do_cleanup) {
         report_prog(cb, 55, "Backing up library database...");
@@ -1878,7 +2242,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         out->system_folders_cleaned = clean_system_folders(storage_root);
     }
     if (do_redis) {
-        sync_readstat_with_redis(url, token, cb);
+        sync_explorer_state_with_redis(explorer_path, url, token, cb);
     }
     report_prog(cb, 100, "Sync complete.");
 
@@ -2473,6 +2837,22 @@ int bs_apply_book_file_update(const char *explorer_path,
             sqlite3_step(st);
             sqlite3_finalize(st);
         }
+        /* Reset reading position when fast_hash changed (e.g. PDF replaced with EPUB) to prevent reader crash */
+        if (old_hash && strlen(old_hash) == 32) {
+            int hash_changed = 0;
+            for (int hi = 0; hi < 32; ++hi) {
+                if (tolower((unsigned char)old_hash[hi]) != new_low[hi]) {
+                    hash_changed = 1;
+                    break;
+                }
+            }
+            if (hash_changed &&
+                sqlite3_prepare_v2(db, "UPDATE books_settings SET position = NULL WHERE bookid = ?1", -1, &st, NULL) == SQLITE_OK) {
+                sqlite3_bind_int64(st, 1, book_id);
+                sqlite3_step(st);
+                sqlite3_finalize(st);
+            }
+        }
         sqlite3_exec(db, "COMMIT", NULL, NULL, NULL);
     }
     sqlite3_close(db);
@@ -2528,6 +2908,34 @@ int bs_apply_book_file_update(const char *explorer_path,
                     sqlite3_bind_text(rst, 1, old_low, 32, SQLITE_TRANSIENT);
                     sqlite3_step(rst);
                     sqlite3_finalize(rst);
+                }
+                if (strcmp(old_low, new_low) != 0) {
+                    long long now_ts = (long long)time(NULL);
+                    sqlite3_exec(rs,
+                        "CREATE TABLE IF NOT EXISTS retired_hashes ("
+                        "  old_hash TEXT PRIMARY KEY,"
+                        "  new_hash TEXT NOT NULL,"
+                        "  ts INTEGER NOT NULL DEFAULT 0);",
+                        NULL, NULL, NULL);
+                    if (sqlite3_prepare_v2(rs,
+                            "UPDATE retired_hashes SET new_hash = ?1, ts = ?3 WHERE lower(new_hash) = ?2",
+                            -1, &rst, NULL) == SQLITE_OK) {
+                        sqlite3_bind_text(rst, 1, new_low, 32, SQLITE_TRANSIENT);
+                        sqlite3_bind_text(rst, 2, old_low, 32, SQLITE_TRANSIENT);
+                        sqlite3_bind_int64(rst, 3, now_ts);
+                        sqlite3_step(rst);
+                        sqlite3_finalize(rst);
+                    }
+                    if (sqlite3_prepare_v2(rs,
+                            "INSERT INTO retired_hashes(old_hash, new_hash, ts) VALUES(?1, ?2, ?3)"
+                            " ON CONFLICT(old_hash) DO UPDATE SET new_hash = excluded.new_hash, ts = excluded.ts",
+                            -1, &rst, NULL) == SQLITE_OK) {
+                        sqlite3_bind_text(rst, 1, old_low, 32, SQLITE_TRANSIENT);
+                        sqlite3_bind_text(rst, 2, new_low, 32, SQLITE_TRANSIENT);
+                        sqlite3_bind_int64(rst, 3, now_ts);
+                        sqlite3_step(rst);
+                        sqlite3_finalize(rst);
+                    }
                 }
                 sqlite3_exec(rs, "COMMIT", NULL, NULL, NULL);
             }

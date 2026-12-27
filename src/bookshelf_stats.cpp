@@ -743,6 +743,66 @@ static std::string compute_fast_hash_hex(const std::string &path, const std::str
     return fallback;
 }
 
+static bool book_has_saved_position(long long book_id) {
+    if (book_id <= 0) return false;
+    bool has_pos = false;
+    sqlite3 *db = nullptr;
+    if (sqlite3_open_v2(MYLIB_EXPLORER_DB, &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK && db) {
+        sqlite3_busy_timeout(db, 1000);
+        sqlite3_stmt *st = nullptr;
+        if (sqlite3_prepare_v2(db,
+                "SELECT 1 FROM books_settings WHERE bookid = ?1 AND profileid = 1"
+                " AND length(IFNULL(position,'')) > 0 LIMIT 1",
+                -1, &st, nullptr) == SQLITE_OK && st) {
+            sqlite3_bind_int64(st, 1, book_id);
+            if (sqlite3_step(st) == SQLITE_ROW) has_pos = true;
+            sqlite3_finalize(st);
+        }
+    }
+    if (db) sqlite3_close(db);
+    return has_pos;
+}
+
+static bool confirm_open_finished_book(const BookItem &b) {
+    if (!b.completed || book_has_saved_position(b.id)) return true;
+    int ch = DialogSynchro(
+        ICON_QUESTION,
+        "BOOK FINISHED",
+        "This book is already finished and has no saved position.\n"
+        "Opening it from page 1 will reset it to unread.\n"
+        "Open anyway?",
+        "Open", "Cancel", nullptr);
+    return (ch == 1);
+}
+
+static std::string fix_downloaded_book_extension(const std::string &path) {
+    FILE *fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return path;
+    unsigned char hdr[5] = {0};
+    size_t n = std::fread(hdr, 1, sizeof(hdr), fp);
+    std::fclose(fp);
+    if (n < 4) return path;
+
+    size_t sl = path.rfind('/');
+    size_t dot = path.rfind('.');
+    if (dot == std::string::npos || (sl != std::string::npos && dot < sl)) return path;
+    std::string cur_ext = trim_lower(path.substr(dot + 1));
+
+    const char *want_ext = nullptr;
+    if (n >= 5 && std::memcmp(hdr, "%PDF-", 5) == 0 && cur_ext != "pdf") {
+        want_ext = "pdf";
+    } else if (hdr[0] == 'P' && hdr[1] == 'K' && hdr[2] == 0x03 && hdr[3] == 0x04 && cur_ext == "pdf") {
+        want_ext = "epub";
+    }
+    if (!want_ext) return path;
+
+    std::string new_path = path.substr(0, dot + 1) + want_ext;
+    if (new_path != path && std::rename(path.c_str(), new_path.c_str()) == 0) {
+        return new_path;
+    }
+    return path;
+}
+
 static void open_book_idx(int idx) {
     if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
     BookItem &b = all_books[idx];
@@ -756,6 +816,10 @@ static void open_book_idx(int idx) {
     struct stat st{};
     int local_ok = (!clean_path.empty() && stat(clean_path.c_str(), &st) == 0) ? 1 : 0;
     if (local_ok) {
+        if (!confirm_open_finished_book(b)) {
+            draw_ui();
+            return;
+        }
         OpenBook(clean_path.c_str(), "", 0);
         return;
     }
@@ -783,7 +847,11 @@ static void open_book_idx(int idx) {
         b.full_path = out_p;
         b.is_local = 1;
         draw_ui();
-        OpenBook(out_p.c_str(), "", 0);
+        if (confirm_open_finished_book(b)) {
+            OpenBook(out_p.c_str(), "", 0);
+        } else {
+            draw_ui();
+        }
     } else {
         draw_ui();
         if (msg[0]) {
@@ -1218,11 +1286,10 @@ static int main_handler(int type, int par1, int par2) {
                     if (download_book_with_native_progress(
                             bk, bk.pending_fast_hash.c_str(), "UPDATE BOOK",
                             "Updating book from Google Drive...", out_p, msg, sizeof(msg))) {
+                        out_p = fix_downloaded_book_extension(out_p);
                         std::string real_hash = compute_fast_hash_hex(out_p, bk.pending_fast_hash);
-                        if (!bk.is_local) {
-                            bs_register_local_book_file(MYLIB_EXPLORER_DB, bk.id,
-                                                        real_hash.c_str(), out_p.c_str());
-                        }
+                        bs_register_local_book_file(MYLIB_EXPLORER_DB, bk.id,
+                                                    real_hash.c_str(), out_p.c_str());
                         bs_apply_book_file_update(MYLIB_EXPLORER_DB, bk.id,
                                                   bk.fast_hash.c_str(),
                                                   real_hash.c_str());
