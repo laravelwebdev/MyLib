@@ -48,6 +48,8 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
     bmp->scanline = static_cast<unsigned short>(size);
 
     unsigned char bg_g = static_cast<unsigned char>(bg_color & 0xFF);
+    unsigned char fg_g = static_cast<unsigned char>(BLACK & 0xFF);
+    unsigned char track_g = static_cast<unsigned char>(LGRAY & 0xFF);
     double sweep = (static_cast<double>(pct) / 100.0) * 2.0 * 3.14159265358979323846;
     double r_in2 = static_cast<double>(r_inner) * static_cast<double>(r_inner);
     double r_out2 = static_cast<double>(r_outer) * static_cast<double>(r_outer);
@@ -62,7 +64,7 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
             if (d2 >= r_in2 && d2 <= r_out2) {
                 double ang = std::atan2(dx, -dy);
                 if (ang < 0.0) ang += two_pi;
-                row[px] = (pct > 0 && ang <= sweep) ? 0x00 : 0xD4;
+                row[px] = (pct > 0 && ang <= sweep) ? fg_g : track_g;
             } else {
                 row[px] = bg_g;
             }
@@ -181,6 +183,7 @@ static inline double sdf_triangle(double px, double py,
 struct IconBtnCacheEntry {
     int r = 0, kind = -1;
     bool inverted = false;
+    bool cover_badge = false;
     ibitmap *bmp = nullptr;
 };
 static IconBtnCacheEntry g_icon_btn_cache[16];
@@ -193,18 +196,20 @@ static inline void clear_icon_btn_cache() {
             g_icon_btn_cache[i].bmp = nullptr;
         }
         g_icon_btn_cache[i].kind = -1;
+        g_icon_btn_cache[i].cover_badge = false;
     }
     g_icon_btn_cache_next = 0;
 }
 
-static inline ibitmap *get_circle_icon_bmp(int r, int kind, bool inverted) {
+static inline ibitmap *get_circle_icon_bmp(int r, int kind, bool inverted, bool cover_badge = false) {
     // 4x4 supersampled 8-bit grayscale icon button (cached to avoid recomputing SDFs per frame)
     int size = r * 2 + 4;
     for (int i = 0; i < 16; ++i) {
         if (g_icon_btn_cache[i].bmp &&
             g_icon_btn_cache[i].r == r &&
             g_icon_btn_cache[i].kind == kind &&
-            g_icon_btn_cache[i].inverted == inverted) {
+            g_icon_btn_cache[i].inverted == inverted &&
+            g_icon_btn_cache[i].cover_badge == cover_badge) {
             return g_icon_btn_cache[i].bmp;
         }
     }
@@ -360,7 +365,9 @@ static inline ibitmap *get_circle_icon_bmp(int r, int kind, bool inverted) {
                     if (is_black) ink_sum += 255;
                 }
             }
-            int shade = 255 - (ink_sum / 16);
+            int fg_g = cover_badge ? 0x00 : (BLACK & 0xFF);
+            int bg_g = cover_badge ? 0xFF : (WHITE & 0xFF);
+            int shade = bg_g + ((fg_g - bg_g) * (ink_sum / 16)) / 255;
             if (shade < 0) shade = 0;
             if (shade > 255) shade = 255;
             row[px] = static_cast<unsigned char>(shade);
@@ -369,21 +376,21 @@ static inline ibitmap *get_circle_icon_bmp(int r, int kind, bool inverted) {
     IconBtnCacheEntry &slot = g_icon_btn_cache[g_icon_btn_cache_next];
     g_icon_btn_cache_next = (g_icon_btn_cache_next + 1) % 16;
     if (slot.bmp) std::free(slot.bmp);
-    slot = {r, kind, inverted, bmp};
+    slot = {r, kind, inverted, cover_badge, bmp};
     return bmp;
 }
 
 static inline void draw_circle_icon_btn(int cx, int cy, int r, int kind, bool inverted) {
-    ibitmap *bmp = get_circle_icon_bmp(r, kind, inverted);
+    ibitmap *bmp = get_circle_icon_bmp(r, kind, inverted, false);
     if (!bmp) return;
     int half = static_cast<int>(bmp->width) / 2;
     DrawBitmap(cx - half, cy - half, bmp);
 }
 
 static inline void draw_circle_badge_masked(int cx, int cy, int r, int kind) {
-    ibitmap *bmp = get_circle_icon_bmp(r, kind, false);
+    ibitmap *bmp = get_circle_icon_bmp(r, kind, false, true);
     if (!bmp) return;
-    DrawCircle(cx, cy, r + 2, WHITE);
+    DrawCircle(cx, cy, r + 2, 0xFFFFFF);
     int size = static_cast<int>(bmp->width);
     int half = size / 2;
     double r_lim = static_cast<double>(r) + 0.5;
@@ -429,21 +436,21 @@ static inline void draw_finished_bookmark(int bx, int by, bool hero) {
     int body_h = h - nh;
 
     // Crisp white outer border so bookmark pops on dark covers
-    FillArea(bx - 2, by, w + 4, body_h + 1, WHITE);
+    FillArea(bx - 2, by, w + 4, body_h + 1, 0xFFFFFF);
     for (int dy = 0; dy <= nh + 2; ++dy) {
         int span = (dy <= nh) ? ((w / 2) * (nh - dy) / nh) : 0;
         int lw = span + 2;
-        FillArea(bx - 2, by + body_h + dy, lw, 1, WHITE);
-        FillArea(bx + w - span, by + body_h + dy, lw, 1, WHITE);
+        FillArea(bx - 2, by + body_h + dy, lw, 1, 0xFFFFFF);
+        FillArea(bx + w - span, by + body_h + dy, lw, 1, 0xFFFFFF);
     }
 
     // Solid black bookmark body + V-notch tails
-    FillArea(bx, by, w, body_h, BLACK);
+    FillArea(bx, by, w, body_h, 0x000000);
     for (int dy = 0; dy < nh; ++dy) {
         int span = (w / 2) * (nh - dy) / nh;
         if (span > 0) {
-            FillArea(bx, by + body_h + dy, span, 1, BLACK);
-            FillArea(bx + w - span, by + body_h + dy, span, 1, BLACK);
+            FillArea(bx, by + body_h + dy, span, 1, 0x000000);
+            FillArea(bx + w - span, by + body_h + dy, span, 1, 0x000000);
         }
     }
 
@@ -456,11 +463,11 @@ static inline void draw_finished_bookmark(int bx, int by, bool hero) {
     int y3 = by + body_h * 28 / 100;
     int thick = hero ? 3 : 2;
     for (int t = 0; t <= thick; ++t) {
-        DrawLine(x1, y1 + t, x2, y2 + t, WHITE);
-        DrawLine(x2, y2 + t, x3, y3 + t, WHITE);
+        DrawLine(x1, y1 + t, x2, y2 + t, 0xFFFFFF);
+        DrawLine(x2, y2 + t, x3, y3 + t, 0xFFFFFF);
         if (t > 0) {
-            DrawLine(x1 + t, y1, x2 + t, y2, WHITE);
-            DrawLine(x2 + t, y2, x3 + t, y3, WHITE);
+            DrawLine(x1 + t, y1, x2 + t, y2, 0xFFFFFF);
+            DrawLine(x2 + t, y2, x3 + t, y3, 0xFFFFFF);
         }
     }
 }

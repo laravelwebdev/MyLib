@@ -339,6 +339,7 @@ static void draw_ui() {
     int H = ScreenHeight();
     if (W <= 0 || W > 2000) W = 1264;
     if (H <= 0 || H > 2000) H = 1680;
+    if (g_dark_mode) FillArea(0, 0, W, H, WHITE);
 
     // Native PocketBook top panel (exact match to bookshelf.app: DrawPanel(0, 0, 0, -1))
     DrawPanel(nullptr, nullptr, nullptr, -1);

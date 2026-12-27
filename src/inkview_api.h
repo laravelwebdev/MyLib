@@ -83,6 +83,8 @@ void ClearTimer(void (*proc)(void));
 void OpenBook(const char *path, const char *parameters, int flags);
 int FastBookHash(const char *path, unsigned char *out16, int out_len);
 int QueryNetwork(void);
+int hw_is_screen_mode_inverted(void);
+void SetPanelInvert(int invert);
 void Message(int icon, const char *title, const char *text, int timeout);
 int DialogSynchro(int icon, const char *title, const char *text,
                   const char *button1, const char *button2, const char *button3);
@@ -161,24 +163,70 @@ static constexpr int VALIGN_MIDDLE = 0x20;
 static constexpr int DOTS          = 0x100;
 static constexpr int IMAGE_BW      = 0;
 
-static constexpr int BLACK        = 0x000000;
-static constexpr int DGRAY        = 0x555555;
-static constexpr int MGRAY        = 0x888888;
-static constexpr int BORDER_BAR   = 0xB8B8B8;
-static constexpr int BORDER_PRESS = 0xC0C0C0;
-static constexpr int GRAY_BAR_ALT = 0xC8C8C8;
-static constexpr int GRAY_BAR     = 0xCCCCCC;
-static constexpr int BORDER_CARD  = 0xD8D8D8;
-static constexpr int LGRAY        = 0xDCDCDC;
-static constexpr int BORDER_LIGHT = 0xE2E2E2;
-static constexpr int DIVIDER_SOFT = 0xE5E5E5;
-static constexpr int BG_PILL_ALT  = 0xE8E8E8;
-static constexpr int DIVIDER_LIGHT= 0xEAEAEA;
-static constexpr int BG_MUTED     = 0xECECEC;
-static constexpr int BG_COVER     = 0xF2F2F2;
-static constexpr int BG_ACTIVE    = 0xF3F3F3;
-static constexpr int BG_SUBTLE    = 0xF5F5F5;
-static constexpr int BG_CARD      = 0xF8F8F8;
-static constexpr int WHITE        = 0xFFFFFF;
+inline bool g_dark_mode   = false;
+inline int BLACK        = 0x000000;
+inline int DGRAY        = 0x555555;
+inline int MGRAY        = 0x888888;
+inline int BORDER_BAR   = 0xB8B8B8;
+inline int BORDER_PRESS = 0xC0C0C0;
+inline int GRAY_BAR_ALT = 0xC8C8C8;
+inline int GRAY_BAR     = 0xCCCCCC;
+inline int BORDER_CARD  = 0xD8D8D8;
+inline int LGRAY        = 0xDCDCDC;
+inline int BORDER_LIGHT = 0xE2E2E2;
+inline int DIVIDER_SOFT = 0xE5E5E5;
+inline int BG_PILL_ALT  = 0xE8E8E8;
+inline int DIVIDER_LIGHT= 0xEAEAEA;
+inline int BG_MUTED     = 0xECECEC;
+inline int BG_COVER     = 0xF2F2F2;
+inline int BG_ACTIVE    = 0xF3F3F3;
+inline int BG_SUBTLE    = 0xF5F5F5;
+inline int BG_CARD      = 0xF8F8F8;
+inline int WHITE        = 0xFFFFFF;
+
+static inline void apply_theme_colors(bool dark) {
+    g_dark_mode = dark;
+    if (dark) {
+        BLACK         = 0xF2F2F2;
+        DGRAY         = 0xBDBDBD;
+        MGRAY         = 0x8E8E8E;
+        BORDER_BAR    = 0x5A5A5A;
+        BORDER_PRESS  = 0x525252;
+        GRAY_BAR_ALT  = 0x4A4A4A;
+        GRAY_BAR      = 0x444444;
+        BORDER_CARD   = 0x3A3A3A;
+        LGRAY         = 0x333333;
+        BORDER_LIGHT  = 0x2C2C2C;
+        DIVIDER_SOFT  = 0x282828;
+        BG_PILL_ALT   = 0x262626;
+        DIVIDER_LIGHT = 0x242424;
+        BG_MUTED      = 0x222222;
+        BG_COVER      = 0x1E1E1E;
+        BG_ACTIVE     = 0x1C1C1C;
+        BG_SUBTLE     = 0x191919;
+        BG_CARD       = 0x161616;
+        WHITE         = 0x0D0D0D;
+    } else {
+        BLACK         = 0x000000;
+        DGRAY         = 0x555555;
+        MGRAY         = 0x888888;
+        BORDER_BAR    = 0xB8B8B8;
+        BORDER_PRESS  = 0xC0C0C0;
+        GRAY_BAR_ALT  = 0xC8C8C8;
+        GRAY_BAR      = 0xCCCCCC;
+        BORDER_CARD   = 0xD8D8D8;
+        LGRAY         = 0xDCDCDC;
+        BORDER_LIGHT  = 0xE2E2E2;
+        DIVIDER_SOFT  = 0xE5E5E5;
+        BG_PILL_ALT   = 0xE8E8E8;
+        DIVIDER_LIGHT = 0xEAEAEA;
+        BG_MUTED      = 0xECECEC;
+        BG_COVER      = 0xF2F2F2;
+        BG_ACTIVE     = 0xF3F3F3;
+        BG_SUBTLE     = 0xF5F5F5;
+        BG_CARD       = 0xF8F8F8;
+        WHITE         = 0xFFFFFF;
+    }
+}
 
 #endif /* MYLIB_INKVIEW_API_H */

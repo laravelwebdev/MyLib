@@ -1130,6 +1130,16 @@ static void resume_refresh_once() {
     }
 }
 
+static void sync_system_theme(bool force = false) {
+    bool dark = (hw_is_screen_mode_inverted() != 0);
+    if (force || dark != g_dark_mode) {
+        apply_theme_colors(dark);
+        clear_icon_btn_cache();
+        clear_donut_ring_cache();
+        SetPanelInvert(dark ? 1 : 0);
+    }
+}
+
 static int main_handler(int type, int par1, int par2) {
     if (g_sync_in_progress && (type == EVT_POINTERDOWN || type == EVT_POINTERUP ||
                                type == EVT_POINTERMOVE || type == EVT_KEYPRESS)) {
@@ -1141,6 +1151,7 @@ static int main_handler(int type, int par1, int par2) {
         dbg_log("EVT_INIT start");
         SetPanelType(1);
         SetPanelSeparatorEnabled(0);
+        sync_system_theme(true);
         load_app_fonts();
 
         std::srand(static_cast<unsigned int>(std::time(nullptr)) ^ static_cast<unsigned int>(getpid()));
@@ -1169,6 +1180,7 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_FOREGROUND:
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
+        sync_system_theme();
         refresh_if_db_changed();
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
@@ -1179,6 +1191,7 @@ static int main_handler(int type, int par1, int par2) {
         ClearTimer(resume_refresh_once);
         break;
     case EVT_REPAINT:
+        sync_system_theme();
         refresh_if_db_changed();
         draw_ui();
         break;
