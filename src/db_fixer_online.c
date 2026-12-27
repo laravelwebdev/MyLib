@@ -492,7 +492,8 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
         OPT_TIMEOUT = 13,
         OPT_CONNECTTIMEOUT = 78,
         OPT_SSL_VERIFYPEER = 64,
-        OPT_SSL_VERIFYHOST = 81
+        OPT_SSL_VERIFYHOST = 81,
+        OPT_NOSIGNAL = 99
     };
 
     void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
@@ -546,6 +547,7 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
     easy_setopt(curl, OPT_TIMEOUT, 60L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    easy_setopt(curl, OPT_NOSIGNAL, 1L);
     easy_setopt(curl, OPT_NOPROGRESS, 0L);
     easy_setopt(curl, OPT_XFERINFOFUNCTION, sync_xferinfo_cb);
     easy_setopt(curl, OPT_XFERINFODATA, NULL);

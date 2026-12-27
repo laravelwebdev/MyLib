@@ -551,36 +551,47 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
         draw_progress_bar(x + 1, by, w - 2, bar_h, pct);
     }
 
-    // Favorite star badge (slightly larger) in top-right corner of cover
-    if (b.favorite != 0) {
-        int r = hero ? 28 : 22;
-        int sx = x + w - r - (hero ? 14 : 10);
-        int sy = y + r + (hero ? 14 : 10);
-        DrawCircle(sx, sy, r + 2, WHITE);
-        DrawCircle(sx, sy, r, BLACK);
-        SetFont(hero ? f_med : f_small, WHITE);
-        DrawTextRect(sx - r, sy - r, r * 2, r * 2, "\xe2\x98\x85", ALIGN_CENTER | VALIGN_MIDDLE);
+    // Full-height left spine ribbon for permanently Finished books
+    if (b.first_finished_ts > 0) {
+        int rw = hero ? 38 : 28;
+        FillArea(x, y, rw, h, BLACK);
+        DrawLine(x + rw, y, x + rw, y + h, WHITE);
+        SetFont(f_label, WHITE);
+        static const char *kFinLetters[8] = {"F", "I", "N", "I", "S", "H", "E", "D"};
+        int lh = hero ? 44 : 32;
+        int ly0 = y + std::max(6, (h - lh * 8) / 2);
+        for (int li = 0; li < 8; ++li) {
+            DrawTextRect(x, ly0 + li * lh, rw, lh, kFinLetters[li], ALIGN_CENTER | VALIGN_MIDDLE);
+        }
     }
 
-    // Update-available reload badge in top-left corner of cover
+    // Favorite star badge in top-right corner (matching Home header button style)
+    if (b.favorite != 0) {
+        int r = hero ? 28 : 20;
+        int sx = x + w - r - (hero ? 14 : 10);
+        int sy = y + r + (hero ? 14 : 10);
+        draw_favorite_badge(sx, sy, r);
+    }
+
+    // Bottom-right corner badge (above progress bar): Update (priority) or Cloud-only
     if (!b.pending_fast_hash.empty()) {
-        int rr = hero ? 34 : 21;
-        int rx = x + rr + (hero ? 14 : 10);
-        int ry = y + rr + (hero ? 14 : 10);
+        int rr = hero ? 28 : 20;
+        int rx = x + w - rr - (hero ? 14 : 10);
+        int ry = y + h - bar_h - rr - (hero ? 14 : 10);
         draw_reload_badge(rx, ry, rr);
         if (hero) {
             r_hero_reload = {rx - rr - 14, ry - rr - 14, (rr + 14) * 2, (rr + 14) * 2};
         }
-    } else if (hero) {
-        r_hero_reload = {0, 0, 0, 0};
-    }
-
-    // Permanent Finished checkmark badge in bottom-right corner of cover (above progress bar)
-    if (b.first_finished_ts > 0) {
-        int fr = hero ? 28 : 21;
-        int fx = x + w - fr - (hero ? 14 : 10);
-        int fy = y + h - bar_h - fr - (hero ? 14 : 10);
-        draw_finished_badge(fx, fy, fr);
+    } else {
+        if (hero) {
+            r_hero_reload = {0, 0, 0, 0};
+        }
+        if (b.is_local == 0) {
+            int cr = hero ? 28 : 20;
+            int cx_b = x + w - cr - (hero ? 14 : 10);
+            int cy_b = y + h - bar_h - cr - (hero ? 14 : 10);
+            draw_cloud_badge(cx_b, cy_b, cr);
+        }
     }
 }
 

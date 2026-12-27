@@ -370,6 +370,7 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
             meta += "Genre: " + hb.genre + "   •   ";
         }
         meta += hb.ext;
+        meta += hb.is_local ? "   •   Local" : "   •   Cloud";
         SetFont(f_tiny, MGRAY);
         DrawTextRect(mx, dock_y - 46, W - mx * 2, 34, meta.c_str(), ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     }
