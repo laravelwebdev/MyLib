@@ -1,3 +1,27 @@
+static void draw_missing_mini_cover(int x, int y, int w, int h, const std::string &title) {
+    // Deterministic 2-shade cover using only dynamic theme constants (light & dark safe)
+    unsigned int hval = 0;
+    for (unsigned char c : title) hval = hval * 31u + c;
+    int bg = (hval & 1u) ? DGRAY : BLACK;
+    FillArea(x, y, w, h, bg);
+    DrawRect(x, y, w, h, BLACK);
+
+    int spine_x = x + std::max(5, w / 9);
+    DrawLine(spine_x, y + 1, spine_x, y + h - 2, MGRAY);
+
+    char init[2] = {'?', '\0'};
+    for (unsigned char c : title) {
+        if (std::isalnum(c)) {
+            init[0] = static_cast<char>(std::toupper(c));
+            break;
+        }
+    }
+    SetFont((h >= 80) ? f_small : f_label, WHITE);
+    int tx = spine_x + 1;
+    int tw = std::max(1, (x + w - 1) - tx);
+    DrawTextRect(tx, y, tw, h, init, ALIGN_CENTER | VALIGN_MIDDLE);
+}
+
 static void draw_books_popup(int W, int dock_y, const char *title,
                              const std::vector<BsBookRef> &books, bool show_duration) {
     int pw = std::min(W - 112, 980);
@@ -300,10 +324,7 @@ static void draw_calendar_page(int W, int dock_y) {
             if (bmp) {
                 DrawBitmap(cov_x, cov_y, bmp);
             } else {
-                DrawRect(cov_x, cov_y, cov_w, cov_h, LGRAY);
-                SetFont(f_tiny, MGRAY);
-                std::string init = books[0].title.empty() ? "?" : books[0].title.substr(0, 1);
-                DrawTextRect(cov_x, cov_y, cov_w, cov_h, init.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
+                draw_missing_mini_cover(cov_x, cov_y, cov_w, cov_h, books[0].title);
             }
             if (books.size() > 1) {
                 size_t extra = books.size() - 1;
@@ -397,8 +418,7 @@ static void draw_year_page(int W, int dock_y) {
             if (bmp) {
                 DrawBitmap(cx, ry + 5, bmp);
             } else {
-                FillArea(cx, ry + 5, cov_w, cov_h, WHITE);
-                DrawRect(cx, ry + 5, cov_w, cov_h, MGRAY);
+                draw_missing_mini_cover(cx, ry + 5, cov_w, cov_h, books[i].title);
             }
             cx += cov_w + 8;
         }
