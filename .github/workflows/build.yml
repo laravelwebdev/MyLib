@@ -13,6 +13,11 @@ on:
         required: false
         type: string
         default: ""
+      changelog:
+        description: "What's New (pisahkan poin dengan | atau ; ). Kosong = default"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -32,6 +37,7 @@ jobs:
         env:
           INPUT_RELEASE: ${{ inputs.release }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANGELOG: ${{ inputs.changelog }}
           BUILD_NUM: ${{ github.run_number }}
         run: |
           set -euo pipefail
@@ -71,16 +77,22 @@ jobs:
             VERSION="${BASE_TAG}-${GIT_SHA}"
           fi
 
-          # Ambil What's New dari commit sejak tag rilis terakhir (maks 5 commit)
-          if [ -n "$LATEST_TAG" ]; then
-            RANGE="${LATEST_TAG}..HEAD"
-          else
-            RANGE="HEAD"
-          fi
-          git log --no-merges -n 5 --pretty=format:"%s" $RANGE > /tmp/changelog.txt || true
-          if [ ! -s /tmp/changelog.txt ]; then
-            git log --no-merges -n 5 --pretty=format:"%s" > /tmp/changelog.txt
-          fi
+          # Parse What's New dari input manual (pisahkan dengan '|', ';', atau baris baru; maks 5 poin)
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          raw = os.environ.get("INPUT_CHANGELOG", "") or ""
+          parts = re.split(r"[\r\n|;]+", raw)
+          items = []
+          for p in parts:
+              s = re.sub(r"^\s*[-*•]\s*", "", p).strip()
+              if s:
+                  items.append(s)
+          if not items:
+              items = ["Fix Bugs and improve performance"]
+          items = items[:5]
+          pathlib.Path("/tmp/changelog.txt").write_text("\n".join(items) + "\n", encoding="utf-8")
+          PY
 
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "prev_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
@@ -163,6 +175,8 @@ jobs:
           cl_path = pathlib.Path("/tmp/changelog.txt")
           if cl_path.exists():
               lines = [l.strip() for l in cl_path.read_text(encoding="utf-8").splitlines() if l.strip()][:5]
+          if not lines:
+              lines = ["Fix Bugs and improve performance"]
 
           manifest = {
               "version": version,
