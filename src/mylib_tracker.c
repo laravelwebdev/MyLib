@@ -20,10 +20,15 @@
 #define PIDFILE     MYLIB_TRACKER_PIDFILE
 #define PROC_ROOT   "/proc"
 
-#define POLL_SECONDS         60
-#define PRESENCE_GAP_SECONDS 120
-#define SECONDS_PER_PAGE_CAP 300
-#define DEBOUNCE_SECONDS     2
+#define POLL_SECONDS          60
+#define FALLBACK_POLL_SECONDS 300
+#define DEBOUNCE_SECONDS      2
+#define IDLE_CAP_SECONDS      600
+#define SECONDS_PER_PAGE_CAP  300
+#define SECONDS_PER_PAGE_MIN  15
+#define JUMP_MIN_PAGES        10
+#define RECOVERED_CAP_SECONDS (90 * 60)
+#define DEEP_SLEEP_SECONDS    900
 
 typedef struct {
     int64_t bookid;
@@ -42,13 +47,20 @@ typedef struct {
     const char *explorer_path;
     int64_t cur_book, cur_open, cur_pos_ts;
     char cur_fast_hash[64];
-    int64_t cur_row_base;
-    int64_t cur_row_present;
-    int64_t cur_last_present;
-    int64_t cur_budget_used;
-    int cur_row_moved;
-    int cur_pages_last;
     int64_t cur_row_start;
+    int cur_pages;
+    int64_t cur_sleep;
+    int64_t mark_wall, mark_mono;
+    int64_t sleep_total;
+    int sleep_loaded;
+    /* Last upserted book metadata to avoid unnecessary flash writes every poll */
+    char last_book_hash[64];
+    int last_cpage, last_npage, last_completed;
+    int64_t last_completed_ts, last_seen;
+    /* Cached prepared statements */
+    sqlite3_stmt *st_upsert_book;
+    sqlite3_stmt *st_resume;
+    sqlite3_stmt *st_update_session;
 } tracker;
 
 static volatile sig_atomic_t running = 1;
@@ -68,6 +80,8 @@ static const char *SCHEMA =
     "  pages_start INTEGER,"
     "  pages_end INTEGER,"
     "  recovered INTEGER NOT NULL DEFAULT 0,"
+    "  sleep_end INTEGER NOT NULL DEFAULT 0,"
+    "  pages_read INTEGER NOT NULL DEFAULT 0,"
     "  PRIMARY KEY (fast_hash, start_time));"
     "CREATE TABLE IF NOT EXISTS books ("
     "  fast_hash TEXT PRIMARY KEY,"
@@ -83,7 +97,12 @@ static const char *SCHEMA =
     "  pages_start INTEGER,"
     "  pages_end INTEGER,"
     "  recovered INTEGER NOT NULL DEFAULT 0,"
-    "  PRIMARY KEY (fast_hash, start_time));";
+    "  sleep_end INTEGER NOT NULL DEFAULT 0,"
+    "  pages_read INTEGER NOT NULL DEFAULT 0,"
+    "  PRIMARY KEY (fast_hash, start_time));"
+    "CREATE TABLE IF NOT EXISTS meta ("
+    "  key TEXT PRIMARY KEY,"
+    "  value INTEGER);";
 
 static int exec1(sqlite3 *db, const char *sql)
 {
@@ -98,6 +117,18 @@ static int exec1(sqlite3 *db, const char *sql)
 
 static void tracker_close(tracker *t)
 {
+    if (t->st_upsert_book) {
+        sqlite3_finalize(t->st_upsert_book);
+        t->st_upsert_book = NULL;
+    }
+    if (t->st_resume) {
+        sqlite3_finalize(t->st_resume);
+        t->st_resume = NULL;
+    }
+    if (t->st_update_session) {
+        sqlite3_finalize(t->st_update_session);
+        t->st_update_session = NULL;
+    }
     if (t->stats)
         sqlite3_close(t->stats);
     t->stats = NULL;
@@ -155,8 +186,6 @@ static void fill_state(sqlite3_stmt *st, pb_state *out)
     out->bookid = sqlite3_column_int64(st, 0);
     out->opentime = sqlite3_column_int64(st, 1);
     out->position_ts = sqlite3_column_int64(st, 2);
-    if (out->position_ts < out->opentime)
-        out->position_ts = out->opentime;
     out->cpage = sqlite3_column_int(st, 3);
     out->npage = sqlite3_column_int(st, 4);
     out->completed = sqlite3_column_int(st, 5);
@@ -192,26 +221,105 @@ static int tracker_read_state(const char *explorer_path, pb_state *out)
     return rc;
 }
 
-static void upsert_book(tracker *t, const pb_state *s)
+static int64_t pb_monotonic_seconds(void)
+{
+#ifdef CLOCK_MONOTONIC
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0)
+        return (int64_t)ts.tv_sec;
+#endif
+    return 0;
+}
+
+static int64_t meta_get(tracker *t, const char *key, int64_t missing)
+{
+    sqlite3_stmt *st = NULL;
+    int64_t v = missing;
+    if (sqlite3_prepare_v2(t->stats, "SELECT value FROM meta WHERE key=?1", -1,
+                           &st, NULL) != SQLITE_OK)
+        return v;
+    sqlite3_bind_text(st, 1, key, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) == SQLITE_ROW)
+        v = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return v;
+}
+
+static void meta_set(tracker *t, const char *key, int64_t value)
+{
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(
+            t->stats, "INSERT OR REPLACE INTO meta (key,value) VALUES (?1,?2)",
+            -1, &st, NULL) != SQLITE_OK)
+        return;
+    sqlite3_bind_text(st, 1, key, -1, SQLITE_STATIC);
+    sqlite3_bind_int64(st, 2, value);
+    sqlite3_step(st);
+    sqlite3_finalize(st);
+}
+
+/* Compares wall clock against CLOCK_MONOTONIC on every daemon wake.
+ * CLOCK_MONOTONIC pauses during CPU suspend while time(NULL) keeps running,
+ * so (dw - dm) measures the actual suspend duration. Persists sleep_total to
+ * flash only when a deep sleep (>= DEEP_SLEEP_SECONDS) is detected. */
+static int64_t note_sleep(tracker *t)
+{
+    const int64_t wall = (int64_t)time(NULL);
+    const int64_t mono = pb_monotonic_seconds();
+    if (!t->sleep_loaded) {
+        t->sleep_total = meta_get(t, "sleep_total", 0);
+        t->sleep_loaded = 1;
+    }
+    const int64_t dw = wall - t->mark_wall;
+    const int64_t dm = mono - t->mark_mono;
+
+    if (t->mark_wall > 0 && dm >= 0 && dm <= 2 * POLL_SECONDS && dw > dm) {
+        const int64_t slept = dw - dm;
+        if (slept >= DEEP_SLEEP_SECONDS) {
+            t->sleep_total += slept;
+            meta_set(t, "sleep_total", t->sleep_total);
+        }
+    }
+    t->mark_wall = wall;
+    t->mark_mono = mono;
+    return t->sleep_total;
+}
+
+static int upsert_book(tracker *t, const pb_state *s)
 {
     if (!s->fast_hash[0])
-        return;
-    const char *sql =
-        "INSERT INTO books(title, author, cover, cpage, npage,"
-        "                  completed, completed_ts, last_seen, fast_hash)"
-        " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, lower(?9))"
-        " ON CONFLICT(fast_hash) DO UPDATE SET"
-        "  title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE books.title END,"
-        "  author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE books.author END,"
-        "  cover = CASE WHEN length(excluded.cover) > 0 THEN excluded.cover ELSE books.cover END,"
-        "  cpage = excluded.cpage,"
-        "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
-        "  completed = excluded.completed,"
-        "  completed_ts = CASE WHEN excluded.completed = 0 THEN 0 WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END,"
-        "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen)";
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
-        return;
+        return 0;
+    const int64_t seen = s->position_ts > 0 ? s->position_ts : s->completed_ts;
+    if (!t->st_upsert_book) {
+        const char *sql =
+            "INSERT INTO books(title, author, cover, cpage, npage,"
+            "                  completed, completed_ts, last_seen, fast_hash)"
+            " VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, lower(?9))"
+            " ON CONFLICT(fast_hash) DO UPDATE SET"
+            "  title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE books.title END,"
+            "  author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE books.author END,"
+            "  cover = CASE WHEN length(excluded.cover) > 0 THEN excluded.cover ELSE books.cover END,"
+            "  cpage = excluded.cpage,"
+            "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
+            "  completed = excluded.completed,"
+            "  completed_ts = CASE WHEN excluded.completed = 0 THEN 0 WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END,"
+            "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen)"
+            " WHERE (length(excluded.title) > 0 AND books.title IS NOT excluded.title)"
+            "    OR (length(excluded.author) > 0 AND books.author IS NOT excluded.author)"
+            "    OR (length(excluded.cover) > 0 AND books.cover IS NOT excluded.cover)"
+            "    OR books.cpage IS NOT excluded.cpage"
+            "    OR (excluded.npage > 0 AND books.npage IS NOT excluded.npage)"
+            "    OR books.completed IS NOT excluded.completed"
+            "    OR books.completed_ts IS NOT (CASE WHEN excluded.completed = 0 THEN 0 WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END)"
+            "    OR IFNULL(books.last_seen, 0) < excluded.last_seen";
+        if (sqlite3_prepare_v2(t->stats, sql, -1, &t->st_upsert_book, NULL) != SQLITE_OK) {
+            t->st_upsert_book = NULL;
+            return -1;
+        }
+    }
+    sqlite3_stmt *st = t->st_upsert_book;
+    sqlite3_reset(st);
+    sqlite3_clear_bindings(st);
     sqlite3_bind_text(st, 1, s->title, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 2, s->author, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 3, s->cover, -1, SQLITE_TRANSIENT);
@@ -219,54 +327,63 @@ static void upsert_book(tracker *t, const pb_state *s)
     sqlite3_bind_int(st, 5, s->npage);
     sqlite3_bind_int(st, 6, s->completed);
     sqlite3_bind_int64(st, 7, s->completed_ts);
-    sqlite3_bind_int64(st, 8, s->position_ts > 0 ? s->position_ts : s->completed_ts);
+    sqlite3_bind_int64(st, 8, seen);
     sqlite3_bind_text(st, 9, s->fast_hash, -1, SQLITE_TRANSIENT);
-    sqlite3_step(st);
-    sqlite3_finalize(st);
+    int rc = sqlite3_step(st);
+    sqlite3_reset(st);
+    if (rc == SQLITE_DONE) {
+        strncpy(t->last_book_hash, s->fast_hash, sizeof(t->last_book_hash) - 1);
+        t->last_book_hash[sizeof(t->last_book_hash) - 1] = '\0';
+        t->last_cpage = s->cpage;
+        t->last_npage = s->npage;
+        t->last_completed = s->completed;
+        t->last_completed_ts = s->completed_ts;
+        t->last_seen = seen;
+        return 0;
+    }
+    return -1;
 }
 
-static int prev_pages_end(tracker *t, const char *fast_hash, int64_t before)
+static void upsert_book_if_changed(tracker *t, const pb_state *s)
 {
+    if (!s->fast_hash[0])
+        return;
+    const int64_t seen = s->position_ts > 0 ? s->position_ts : s->completed_ts;
+    if (strcmp(t->last_book_hash, s->fast_hash) == 0 &&
+        t->last_cpage == s->cpage &&
+        t->last_npage == s->npage &&
+        t->last_completed == s->completed &&
+        t->last_completed_ts == s->completed_ts &&
+        t->last_seen == seen) {
+        return;
+    }
+    upsert_book(t, s);
+}
+
+static int prev_pages_end_at(tracker *t, const char *fast_hash, int64_t before,
+                             int64_t *end_time)
+{
+    if (end_time)
+        *end_time = 0;
+    if (!fast_hash || !fast_hash[0])
+        return -1;
     sqlite3_stmt *st = NULL;
     int val = -1;
     const char *sql =
-        "SELECT pages_end FROM sessions WHERE fast_hash=?1 AND start_time<?2"
-        " AND pages_end IS NOT NULL ORDER BY start_time DESC LIMIT 1";
+        "SELECT pages_end, end_time FROM sessions"
+        " WHERE fast_hash=lower(?1) AND start_time<?2 AND pages_end IS NOT NULL"
+        " ORDER BY start_time DESC LIMIT 1";
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
         return -1;
     sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, before);
-    if (sqlite3_step(st) == SQLITE_ROW)
+    if (sqlite3_step(st) == SQLITE_ROW) {
         val = sqlite3_column_int(st, 0);
+        if (end_time)
+            *end_time = sqlite3_column_int64(st, 1);
+    }
     sqlite3_finalize(st);
     return val;
-}
-
-static void insert_session(tracker *t, const char *fast_hash, int64_t start_time,
-                           int64_t end_time, int cpage, int set_pages_start)
-{
-    if (!fast_hash || !fast_hash[0])
-        return;
-    const char *sql =
-        "INSERT OR IGNORE INTO sessions(fast_hash, start_time, end_time,"
-        " active_seconds, pages_start, pages_end, recovered)"
-        " VALUES(lower(?1), ?2, ?3, 0, ?4, ?5, 0)";
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
-        return;
-    sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(st, 2, start_time);
-    sqlite3_bind_int64(st, 3, end_time);
-    int ps = prev_pages_end(t, fast_hash, start_time);
-    if (ps < 0 && set_pages_start)
-        ps = cpage;
-    if (ps >= 0)
-        sqlite3_bind_int(st, 4, ps);
-    else
-        sqlite3_bind_null(st, 4);
-    sqlite3_bind_int(st, 5, cpage);
-    sqlite3_step(st);
-    sqlite3_finalize(st);
 }
 
 static int64_t day_floor(int64_t ts)
@@ -294,149 +411,270 @@ static int64_t next_day_floor(int64_t ts)
     return (int64_t)mktime(&tm);
 }
 
-static void write_row(tracker *t, int64_t start_time, int64_t end_time, int64_t active)
+static int64_t credited(int64_t span, int pages)
 {
-    if (!t->cur_fast_hash[0])
-        return;
+    if (span <= 0)
+        return 0;
+    int64_t bound = pages < 0
+                        ? IDLE_CAP_SECONDS
+                        : (int64_t)(pages > 0 ? pages : 1) * SECONDS_PER_PAGE_CAP;
+    if (bound > RECOVERED_CAP_SECONDS)
+        bound = RECOVERED_CAP_SECONDS;
+    return span < bound ? span : bound;
+}
+
+static int page_jump(int64_t span, int pages)
+{
+    return pages >= JUMP_MIN_PAGES &&
+           (int64_t)pages * SECONDS_PER_PAGE_MIN > span;
+}
+
+static int insert_session(tracker *t, const pb_state *s, int64_t start_time,
+                          int64_t active, int pages, int set_pages_start,
+                          int64_t sleep_total)
+{
+    if (!s->fast_hash[0])
+        return -1;
     const char *sql =
-        "UPDATE sessions SET end_time = ?3,"
-        " active_seconds = ?4,"
-        " pages_end = ?5"
-        " WHERE fast_hash = lower(?1) AND start_time = ?2";
+        "INSERT OR IGNORE INTO sessions(fast_hash, start_time, end_time,"
+        " active_seconds, pages_start, pages_end, recovered, sleep_end, pages_read)"
+        " VALUES(lower(?1), ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8)";
     sqlite3_stmt *st = NULL;
     if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
-        return;
-    sqlite3_bind_text(st, 1, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
+        return -1;
+    sqlite3_bind_text(st, 1, s->fast_hash, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int64(st, 2, start_time);
-    sqlite3_bind_int64(st, 3, end_time);
-    sqlite3_bind_int64(st, 4, active);
-    sqlite3_bind_int(st, 5, t->cur_pages_last);
-    sqlite3_step(st);
+    sqlite3_bind_int64(st, 3, s->position_ts);
+    sqlite3_bind_int64(st, 4, active > 0 ? active : 0);
+    int ps = prev_pages_end_at(t, s->fast_hash, start_time, NULL);
+    if (ps < 0 && set_pages_start)
+        ps = s->cpage;
+    if (ps >= 0)
+        sqlite3_bind_int(st, 5, ps);
+    else
+        sqlite3_bind_null(st, 5);
+    sqlite3_bind_int(st, 6, s->cpage);
+    sqlite3_bind_int64(st, 7, sleep_total);
+    sqlite3_bind_int(st, 8, pages > 0 ? pages : 0);
+    int rc = sqlite3_step(st);
     sqlite3_finalize(st);
+    return (rc == SQLITE_DONE) ? 0 : -1;
 }
 
-static void write_current(tracker *t, int64_t present, int64_t end_time)
+static int update_session(tracker *t, const char *fast_hash, int64_t start_time,
+                          int64_t end_time, int64_t add_active, int add_pages,
+                          int pages_end, int64_t sleep_total)
 {
-    if (end_time < t->cur_pos_ts)
-        end_time = t->cur_pos_ts;
-    if (end_time < t->cur_row_start)
-        end_time = t->cur_row_start;
-
-    int64_t elapsed = present - t->cur_row_present;
-    if (elapsed < 0) elapsed = 0;
-    const int64_t budget = (int64_t)t->cur_row_moved * SECONDS_PER_PAGE_CAP;
-    const int64_t avail = budget > t->cur_budget_used ? budget - t->cur_budget_used : 0;
-    if (elapsed > avail) elapsed = avail;
-
-    if (day_floor(t->cur_row_start) == day_floor(end_time)) {
-        int64_t active = t->cur_row_base + elapsed;
-        const int64_t span = end_time >= t->cur_row_start
-            ? end_time - t->cur_row_start + 1 : 0;
-        if (active > span && span >= t->cur_row_base)
-            active = span;
-        write_row(t, t->cur_row_start, end_time, active);
-        t->cur_last_present = present;
-        return;
-    }
-
-    int64_t split = next_day_floor(t->cur_row_start);
-    const int64_t total_span = end_time - t->cur_row_start;
-    int64_t head = total_span > 0
-        ? (elapsed * (split - t->cur_row_start)) / total_span
-        : 0;
-    if (head < 0) head = 0;
-    if (head > elapsed) head = elapsed;
-    write_row(t, t->cur_row_start, split - 1, t->cur_row_base + head);
-    t->cur_budget_used += head;
-
-    int64_t rem = elapsed - head;
-    while (day_floor(split) < day_floor(end_time)) {
-        int64_t nxt = next_day_floor(split);
-        int64_t chunk = total_span > 0 ? (elapsed * (nxt - split)) / total_span : 0;
-        if (chunk > rem) chunk = rem;
-        insert_session(t, t->cur_fast_hash, split, nxt - 1, t->cur_pages_last, 0);
-        write_row(t, split, nxt - 1, chunk);
-        t->cur_budget_used += chunk;
-        rem -= chunk;
-        split = nxt;
-    }
-
-    insert_session(t, t->cur_fast_hash, split, end_time, t->cur_pages_last, 0);
-    write_row(t, split, end_time, rem);
-    t->cur_row_start = split;
-    t->cur_row_base = 0;
-    t->cur_row_present = present - rem;
-    t->cur_last_present = present;
-}
-
-static void refresh_current(tracker *t)
-{
-    sqlite3 *db = open_explorer(t->explorer_path);
-    if (!db)
-        return;
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(db,
-                           "SELECT position_ts,IFNULL(cpage,0)"
-                           " FROM books_settings WHERE bookid=?1 AND opentime=?2"
-                           " ORDER BY profileid LIMIT 1",
-                           -1, &st, NULL) == SQLITE_OK) {
-        sqlite3_bind_int64(st, 1, t->cur_book);
-        sqlite3_bind_int64(st, 2, t->cur_open);
-        if (sqlite3_step(st) == SQLITE_ROW) {
-            const int64_t position_ts = sqlite3_column_int64(st, 0);
-            const int cpage = sqlite3_column_int(st, 1);
-            if (position_ts > t->cur_pos_ts)
-                t->cur_pos_ts = position_ts;
-            int delta = cpage > t->cur_pages_last
-                ? cpage - t->cur_pages_last
-                : t->cur_pages_last - cpage;
-            if (delta >= 5) {
-                sqlite3_stmt *jst = NULL;
-                if (t->cur_fast_hash[0] &&
-                    sqlite3_prepare_v2(t->stats,
-                        "UPDATE sessions SET pages_start = ?3, pages_end = ?3"
-                        " WHERE fast_hash = lower(?1) AND start_time = ?2",
-                        -1, &jst, NULL) == SQLITE_OK) {
-                    sqlite3_bind_text(jst, 1, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
-                    sqlite3_bind_int64(jst, 2, t->cur_row_start);
-                    sqlite3_bind_int(jst, 3, cpage);
-                    sqlite3_step(jst);
-                    sqlite3_finalize(jst);
-                }
-            } else {
-                t->cur_row_moved += delta;
-            }
-            t->cur_pages_last = cpage;
-            sqlite3_stmt *update = NULL;
-            if (sqlite3_prepare_v2(t->stats,
-                                   "UPDATE books SET cpage=?1,last_seen=?2"
-                                   " WHERE fast_hash=lower(?3)",
-                                   -1, &update, NULL) == SQLITE_OK) {
-                sqlite3_bind_int(update, 1, cpage);
-                sqlite3_bind_int64(update, 2, position_ts);
-                sqlite3_bind_text(update, 3, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
-                sqlite3_step(update);
-            }
-            sqlite3_finalize(update);
+    if (!fast_hash || !fast_hash[0])
+        return -1;
+    if (!t->st_update_session) {
+        const char *sql =
+            "UPDATE sessions SET end_time = ?3,"
+            " active_seconds = active_seconds + ?4,"
+            " pages_end = ?5,"
+            " sleep_end = ?6,"
+            " pages_read = pages_read + ?7"
+            " WHERE fast_hash = lower(?1) AND start_time = ?2 AND end_time < ?3";
+        if (sqlite3_prepare_v2(t->stats, sql, -1, &t->st_update_session, NULL) != SQLITE_OK) {
+            t->st_update_session = NULL;
+            return -1;
         }
     }
-    sqlite3_finalize(st);
-    sqlite3_close(db);
+    sqlite3_stmt *st = t->st_update_session;
+    sqlite3_reset(st);
+    sqlite3_clear_bindings(st);
+    sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 2, start_time);
+    sqlite3_bind_int64(st, 3, end_time);
+    sqlite3_bind_int64(st, 4, add_active > 0 ? add_active : 0);
+    sqlite3_bind_int(st, 5, pages_end);
+    sqlite3_bind_int64(st, 6, sleep_total);
+    sqlite3_bind_int(st, 7, add_pages > 0 ? add_pages : 0);
+    int rc = sqlite3_step(st);
+    sqlite3_reset(st);
+    return (rc == SQLITE_DONE) ? 0 : -1;
 }
 
-static void tracker_flush(tracker *t, int64_t present, int64_t end_time)
+static int64_t insert_session_split(tracker *t, const pb_state *s,
+                                    int64_t start_time, int64_t active,
+                                    int pages, int set_pages_start,
+                                    int64_t sleep_total, int *out_ok)
 {
-    if (t->cur_book <= 0)
-        return;
-    const int64_t pending = present - t->cur_last_present;
-    int64_t logical_end = t->cur_pos_ts;
-    if (pending > 0 && end_time > logical_end) {
-        logical_end += pending;
-        if (logical_end > end_time)
-            logical_end = end_time;
+    if (out_ok) *out_ok = 0;
+    const int64_t midnight = day_floor(s->position_ts);
+    int64_t before = midnight - (s->position_ts - active);
+    if (midnight <= start_time || before <= 0) {
+        if (insert_session(t, s, start_time, active, pages, set_pages_start, sleep_total) == 0 && out_ok)
+            *out_ok = 1;
+        return start_time;
     }
-    refresh_current(t);
-    write_current(t, present, logical_end);
+    if (before > active)
+        before = active;
+    const int pages_before =
+        active > 0 ? (int)((int64_t)pages * before / active) : 0;
+    const int pages_after = pages - pages_before;
+
+    pb_state head = *s;
+    head.position_ts = midnight - 1;
+    if (pages > 0 && head.cpage >= pages_after)
+        head.cpage -= pages_after;
+
+    if (sqlite3_exec(t->stats, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK)
+        return start_time;
+    int ok1 = (insert_session(t, &head, start_time, before, pages_before,
+                              set_pages_start, sleep_total) == 0);
+    int ok2 = ok1 && (insert_session(t, s, midnight, active - before, pages_after,
+                                     0, sleep_total) == 0);
+    if (ok1 && ok2 && sqlite3_exec(t->stats, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
+        if (out_ok) *out_ok = 1;
+        return midnight;
+    }
+    sqlite3_exec(t->stats, "ROLLBACK", NULL, NULL, NULL);
+    return start_time;
+}
+
+static int64_t credit_window(tracker *t, const pb_state *s, int64_t row_start,
+                             int64_t row_end, int64_t end_ts, int64_t active,
+                             int pages, int start_pages, int64_t sleep_total,
+                             int *out_ok)
+{
+    if (out_ok) *out_ok = 0;
+    if (sqlite3_exec(t->stats, "BEGIN IMMEDIATE", NULL, NULL, NULL) != SQLITE_OK)
+        return row_start;
+
+    int ok = 1;
+    const int64_t orig_row_start = row_start;
+    const int64_t end_day = day_floor(end_ts);
+    int cur_page_est = start_pages;
+    if (day_floor(row_end) < end_day) {
+        int64_t win_start = end_ts - active;
+        if (win_start >= end_day) {
+            pb_state split = *s;
+            split.position_ts = end_day;
+            split.cpage = cur_page_est;
+            if (insert_session(t, &split, end_day, 0, 0, 0, sleep_total) != 0)
+                ok = 0;
+            row_start = end_day;
+        } else {
+            while (ok && day_floor(row_end) < end_day) {
+                int64_t split_at = next_day_floor(row_end);
+                if (split_at > end_day)
+                    split_at = end_day;
+                int64_t before = split_at - (end_ts - active);
+                if (before < 0)
+                    before = 0;
+                if (before > active)
+                    before = active;
+                int pages_before =
+                    active > 0 ? (int)((int64_t)pages * before / active) : 0;
+                int split_page = (pages > 0) ? (cur_page_est + pages_before) : cur_page_est;
+                if (before > 0) {
+                    if (update_session(t, s->fast_hash, row_start, split_at - 1,
+                                       before, pages_before, split_page, sleep_total) != 0)
+                        ok = 0;
+                }
+                pb_state split = *s;
+                split.position_ts = split_at;
+                split.cpage = split_page;
+                if (ok && insert_session(t, &split, split_at, 0, 0, 0, sleep_total) != 0)
+                    ok = 0;
+                cur_page_est = split_page;
+                row_start = split_at;
+                row_end = split_at;
+                active -= before;
+                pages -= pages_before;
+            }
+        }
+    }
+    if (ok && update_session(t, s->fast_hash, row_start, end_ts, active, pages,
+                             s->cpage, sleep_total) != 0)
+        ok = 0;
+
+    if (ok && sqlite3_exec(t->stats, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
+        if (out_ok) *out_ok = 1;
+        return row_start;
+    }
+    sqlite3_exec(t->stats, "ROLLBACK", NULL, NULL, NULL);
+    return orig_row_start;
+}
+
+static int resume_session(tracker *t, const pb_state *s)
+{
+    if (!s->fast_hash[0])
+        return -1;
+    if (!t->st_resume) {
+        const char *sql =
+            "SELECT start_time, end_time, pages_end, sleep_end FROM sessions"
+            " WHERE fast_hash=lower(?1) AND recovered=0 AND start_time>=?2"
+            " ORDER BY start_time DESC LIMIT 1";
+        if (sqlite3_prepare_v2(t->stats, sql, -1, &t->st_resume, NULL) != SQLITE_OK) {
+            t->st_resume = NULL;
+            return -1;
+        }
+    }
+    sqlite3_stmt *st = t->st_resume;
+    sqlite3_reset(st);
+    sqlite3_clear_bindings(st);
+    sqlite3_bind_text(st, 1, s->fast_hash, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 2, s->opentime);
+
+    int found = -1;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        t->cur_book = s->bookid;
+        strncpy(t->cur_fast_hash, s->fast_hash, sizeof(t->cur_fast_hash) - 1);
+        t->cur_fast_hash[sizeof(t->cur_fast_hash) - 1] = '\0';
+        t->cur_open = s->opentime;
+        t->cur_row_start = sqlite3_column_int64(st, 0);
+        t->cur_pos_ts = sqlite3_column_int64(st, 1);
+        t->cur_pages = sqlite3_column_type(st, 2) == SQLITE_NULL
+                           ? s->cpage
+                           : sqlite3_column_int(st, 2);
+        t->cur_sleep = sqlite3_column_int64(st, 3);
+        found = 0;
+    }
+    sqlite3_reset(st);
+    return found;
+}
+
+static void close_previous_session(tracker *t, const pb_state *s, int64_t sleep_total)
+{
+    if (!s->fast_hash[0])
+        return;
+    sqlite3_stmt *st = NULL;
+    const char *sql =
+        "SELECT start_time, end_time, pages_end FROM sessions"
+        " WHERE fast_hash=lower(?1) AND recovered=0 AND start_time<?2"
+        " ORDER BY start_time DESC LIMIT 1";
+    if (sqlite3_prepare_v2(t->stats, sql, -1, &st, NULL) != SQLITE_OK)
+        return;
+    sqlite3_bind_text(st, 1, s->fast_hash, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 2, s->opentime);
+
+    int64_t row_start = 0, row_end = 0;
+    int pages_end = -1;
+    int found = 0;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        row_start = sqlite3_column_int64(st, 0);
+        row_end = sqlite3_column_int64(st, 1);
+        if (sqlite3_column_type(st, 2) != SQLITE_NULL)
+            pages_end = sqlite3_column_int(st, 2);
+        found = 1;
+    }
+    sqlite3_finalize(st);
+    if (!found || row_end >= s->position_ts)
+        return;
+
+    const int64_t span = s->position_ts - row_end;
+    const int has_pages = pages_end >= 0;
+    const int delta = has_pages ? s->cpage - pages_end : -1;
+    int64_t active = has_pages && delta < 0 ? 0 : credited(span, delta);
+    if (page_jump(span, delta))
+        active = 0;
+    if (active <= 0)
+        return;
+    const int pages = delta > 0 ? delta : 0;
+    credit_window(t, s, row_start, row_end, s->position_ts, active, pages,
+                  has_pages ? pages_end : s->cpage, sleep_total, NULL);
 }
 
 static int tracker_recover(tracker *t)
@@ -464,89 +702,101 @@ static int tracker_recover(tracker *t)
         return -1;
     }
     int n = 0;
+    int in_tx = (sqlite3_exec(t->stats, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK);
     while (sqlite3_step(st) == SQLITE_ROW) {
         pb_state s;
         fill_state(st, &s);
         upsert_book(t, &s);
         n++;
     }
+    if (in_tx) {
+        if (sqlite3_exec(t->stats, "COMMIT", NULL, NULL, NULL) != SQLITE_OK)
+            sqlite3_exec(t->stats, "ROLLBACK", NULL, NULL, NULL);
+    }
     sqlite3_finalize(st);
     sqlite3_close(db);
     return n;
 }
 
-static int64_t adopt_row(tracker *t, const char *fast_hash, int64_t start_time)
+static int tracker_observe(tracker *t, const pb_state *s, int64_t sleep_total)
 {
-    if (!fast_hash || !fast_hash[0])
-        return 0;
-    sqlite3_stmt *st = NULL;
-    int64_t active = 0;
-    if (sqlite3_prepare_v2(t->stats,
-                           "SELECT active_seconds FROM sessions"
-                           " WHERE fast_hash=lower(?1) AND start_time=?2",
-                           -1, &st, NULL) == SQLITE_OK) {
-        sqlite3_bind_text(st, 1, fast_hash, -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(st, 2, start_time);
-        if (sqlite3_step(st) == SQLITE_ROW)
-            active = sqlite3_column_int64(st, 0);
-        sqlite3_finalize(st);
-    }
-    return active;
-}
-
-static int tracker_observe(tracker *t, const pb_state *s, int64_t present)
-{
-    if (!s || s->bookid <= 0)
+    if (!s || s->bookid <= 0 || !s->fast_hash[0])
         return 0;
 
-    const int fresh = (s->bookid != t->cur_book || s->opentime != t->cur_open);
-    if (!fresh && s->position_ts <= t->cur_pos_ts)
-        return 0;
-
-    upsert_book(t, s);
-
-    if (fresh) {
-        tracker_flush(t, present, s->opentime - 1);
-        insert_session(t, s->fast_hash, s->opentime, s->position_ts, s->cpage, 1);
-        t->cur_book = s->bookid;
-        strncpy(t->cur_fast_hash, s->fast_hash, sizeof(t->cur_fast_hash) - 1);
-        t->cur_fast_hash[sizeof(t->cur_fast_hash) - 1] = '\0';
-        t->cur_open = s->opentime;
-        t->cur_row_start = s->opentime;
-        t->cur_row_base = adopt_row(t, s->fast_hash, s->opentime);
-        t->cur_row_present = present;
-        t->cur_last_present = present;
-        t->cur_budget_used = 0;
-        t->cur_row_moved = 1;
-        t->cur_pages_last = s->cpage;
-        t->cur_pos_ts = s->position_ts;
+    pb_state open = *s;
+    if (open.position_ts < open.opentime) {
+        if (t->cur_open != s->opentime || strcmp(t->cur_fast_hash, s->fast_hash) != 0)
+            close_previous_session(t, s, sleep_total);
+        open.position_ts = open.opentime;
     }
 
-    int delta = s->cpage > t->cur_pages_last
-        ? s->cpage - t->cur_pages_last
-        : t->cur_pages_last - s->cpage;
-    if (!fresh && delta >= 5) {
-        /* Large page jump (TOC/slider/restore): reset session pages_start instead of inflating pace/budget */
-        sqlite3_stmt *jst = NULL;
-        if (t->cur_fast_hash[0] &&
-            sqlite3_prepare_v2(t->stats,
-                "UPDATE sessions SET pages_start = ?3, pages_end = ?3"
-                " WHERE fast_hash = lower(?1) AND start_time = ?2",
-                -1, &jst, NULL) == SQLITE_OK) {
-            sqlite3_bind_text(jst, 1, t->cur_fast_hash, -1, SQLITE_TRANSIENT);
-            sqlite3_bind_int64(jst, 2, t->cur_row_start);
-            sqlite3_bind_int(jst, 3, s->cpage);
-            sqlite3_step(jst);
-            sqlite3_finalize(jst);
+    if (resume_session(t, &open) != 0) {
+        int64_t prev_end = 0;
+        const int prev = prev_pages_end_at(t, open.fast_hash, open.opentime, &prev_end);
+        /* Ignore repaginated cpage when no new position_ts save backs it up. */
+        if (prev >= 0 && s->position_ts <= prev_end && s->position_ts <= s->opentime) {
+            open.cpage = prev;
         }
-    } else {
-        t->cur_row_moved += delta;
+        const int delta = prev < 0 ? -1 : open.cpage - prev;
+        const int64_t span = open.position_ts - open.opentime;
+        int64_t active = credited(span, delta);
+        if (page_jump(span, delta))
+            active = 0;
+        const int pages = active > 0 && delta > 0 ? delta : 0;
+        int ins_ok = 0;
+        int64_t new_row_start =
+            insert_session_split(t, &open, open.opentime, active, pages, 1, sleep_total, &ins_ok);
+        if (!ins_ok)
+            return 0;
+        t->cur_row_start = new_row_start;
+        upsert_book_if_changed(t, s);
+        t->cur_book = open.bookid;
+        strncpy(t->cur_fast_hash, open.fast_hash, sizeof(t->cur_fast_hash) - 1);
+        t->cur_fast_hash[sizeof(t->cur_fast_hash) - 1] = '\0';
+        t->cur_open = open.opentime;
+        t->cur_pos_ts = open.position_ts;
+        t->cur_pages = open.cpage;
+        t->cur_sleep = sleep_total;
+        return 1;
     }
-    t->cur_pages_last = s->cpage;
 
-    write_current(t, present, s->position_ts);
-    t->cur_pos_ts = s->position_ts;
-    return fresh ? 1 : 2;
+    /* Update book metadata only when fields actually changed (avoid 60s flash writes while idle). */
+    upsert_book_if_changed(t, s);
+
+    if (s->position_ts > t->cur_pos_ts) {
+        int64_t span = s->position_ts - t->cur_pos_ts;
+        int64_t asleep = sleep_total - t->cur_sleep;
+
+        /* Do not subtract suspend time that happened after position_ts was saved. */
+        const int64_t after = (int64_t)time(NULL) - s->position_ts;
+        if (asleep > 0 && after > 0)
+            asleep -= after < asleep ? after : asleep;
+        if (asleep > 0) {
+            span -= asleep;
+            if (span < 0)
+                span = 0;
+        }
+
+        const int delta = s->cpage - t->cur_pages;
+        const int delta_fwd = delta > 0 ? delta : 0;
+        int64_t gap = delta < 0 ? 0 : credited(span, delta);
+        if (page_jump(span, delta))
+            gap = 0;
+        const int pages = gap > 0 ? delta_fwd : 0;
+
+        int win_ok = 0;
+        int64_t next_row_start = credit_window(t, s, t->cur_row_start, t->cur_pos_ts,
+                                               s->position_ts, gap, pages, t->cur_pages,
+                                               sleep_total, &win_ok);
+        if (win_ok) {
+            t->cur_row_start = next_row_start;
+            t->cur_pos_ts = s->position_ts;
+            t->cur_pages = s->cpage;
+            t->cur_sleep = sleep_total;
+            return 2;
+        }
+    }
+    return 0;
 }
 
 static int daemon_pid_matches(int pid)
@@ -702,51 +952,49 @@ int mylib_tracker_run(void)
     dev_t stats_dev = (stats_ino != 0) ? db_st.st_dev : 0;
     tracker_recover(&t);
     const int wfd = watch_library(t.explorer_path);
-    time_t last_loop = 0;
-    int64_t present = 0;
     int db_changed = 1;
+    time_t last_read = 0;
+
     while (running) {
         struct stat cur_st;
-        if (!t.stats || stat(STATS_DB, &cur_st) != 0 || cur_st.st_ino != stats_ino || cur_st.st_dev != stats_dev) {
+        if (stat(STATS_DB, &cur_st) != 0) {
+            if (t.stats) {
+                tracker_close(&t);
+                stats_ino = 0;
+                stats_dev = 0;
+            }
+            db_changed = 1;
+        } else if (!t.stats || cur_st.st_ino != stats_ino || cur_st.st_dev != stats_dev) {
+            const int64_t prev_wall = t.mark_wall;
+            const int64_t prev_mono = t.mark_mono;
             tracker_close(&t);
-            t.cur_book = 0;
-            t.cur_open = 0;
-            t.cur_pos_ts = 0;
-            t.cur_fast_hash[0] = '\0';
-            t.cur_row_base = 0;
-            t.cur_row_present = 0;
-            t.cur_last_present = 0;
-            t.cur_budget_used = 0;
-            t.cur_row_moved = 0;
-            t.cur_pages_last = 0;
-            t.cur_row_start = 0;
             if (tracker_init(&t, STATS_DB, EXPLORER_DB) == 0) {
-                stats_ino = (stat(STATS_DB, &db_st) == 0) ? db_st.st_ino : 0;
-                stats_dev = (stats_ino != 0) ? db_st.st_dev : 0;
+                t.mark_wall = prev_wall;
+                t.mark_mono = prev_mono;
+                if (stat(STATS_DB, &db_st) == 0) {
+                    stats_ino = db_st.st_ino;
+                    stats_dev = db_st.st_dev;
+                } else {
+                    stats_ino = 0;
+                    stats_dev = 0;
+                }
                 tracker_recover(&t);
             }
             db_changed = 1;
         }
-        pb_state s;
-        const time_t loop_now = time(NULL);
-        const time_t gap = last_loop ? loop_now - last_loop : 0;
-        if (gap > 0 && gap <= PRESENCE_GAP_SECONDS)
-            present += gap;
-        last_loop = loop_now;
 
-        if (t.stats && (db_changed != 0 || t.cur_book > 0) &&
-            tracker_read_state(t.explorer_path, &s) == 0) {
-            tracker_observe(&t, &s, present);
+        const int64_t sleep_total = t.stats ? note_sleep(&t) : 0;
+        const time_t loop_now = time(NULL);
+        if (t.stats && (db_changed != 0 || (t.cur_book > 0 && loop_now - last_read >= FALLBACK_POLL_SECONDS))) {
+            pb_state s;
+            if (tracker_read_state(t.explorer_path, &s) == 0) {
+                tracker_observe(&t, &s, sleep_total);
+            }
+            last_read = loop_now;
         }
         db_changed = wait_for_library_change(wfd);
     }
-    {
-        const time_t now = time(NULL);
-        const time_t gap = last_loop ? now - last_loop : 0;
-        if (gap > 0 && gap <= PRESENCE_GAP_SECONDS)
-            present += gap;
-        tracker_flush(&t, present, now);
-    }
+
     if (wfd >= 0)
         close(wfd);
     tracker_close(&t);

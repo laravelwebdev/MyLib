@@ -1291,8 +1291,9 @@ static void report_prog(bs_db_fix_progress_cb cb, int pct, const char *step)
 /* ─── Two-way merge sync for readstat.db (sessions & books) ──────────────── */
 
 static int merge_redis_json_into_readstat(sqlite3 *sdb, const char *resp,
-                                          const char *merge_sql)
+                                          const char *merge_sql, char **out_arr)
 {
+    if (out_arr) *out_arr = NULL;
     if (!resp || !*resp)
         return 0;
     /* Verify valid JSON response without a Redis $.error field */
@@ -1338,13 +1339,15 @@ static int merge_redis_json_into_readstat(sqlite3 *sdb, const char *resp,
         ok = (sqlite3_step(st) == SQLITE_DONE);
         sqlite3_finalize(st);
     }
-    free(arr_json);
+    if (out_arr) *out_arr = arr_json;
+    else free(arr_json);
     return ok;
 }
 
 static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
                                              const char *token, const char *redis_key,
-                                             const char *export_sql, char **out_cmd)
+                                             const char *export_sql, const char *prev_json,
+                                             char **out_cmd)
 {
     *out_cmd = NULL;
     sqlite3_stmt *st = NULL;
@@ -1352,7 +1355,7 @@ static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
         return;
     if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_TEXT) {
         const char *arr = (const char *)sqlite3_column_text(st, 0);
-        if (arr) {
+        if (arr && (!prev_json || strcmp(arr, prev_json) != 0)) {
             sqlite3_stmt *cst = NULL;
             if (sqlite3_prepare_v2(sdb, "SELECT json_array('SET', ?1, ?2)",
                                    -1, &cst, NULL) == SQLITE_OK) {
@@ -1423,6 +1426,8 @@ static int sync_readstat_with_redis(const char *url, const char *token,
         "  pages_start INTEGER,"
         "  pages_end INTEGER,"
         "  recovered INTEGER NOT NULL DEFAULT 0,"
+        "  sleep_end INTEGER NOT NULL DEFAULT 0,"
+        "  pages_read INTEGER NOT NULL DEFAULT 0,"
         "  PRIMARY KEY (fast_hash, start_time));"
         "CREATE TABLE IF NOT EXISTS books ("
         "  fast_hash TEXT PRIMARY KEY,"
@@ -1438,7 +1443,12 @@ static int sync_readstat_with_redis(const char *url, const char *token,
         "  pages_start INTEGER,"
         "  pages_end INTEGER,"
         "  recovered INTEGER NOT NULL DEFAULT 0,"
+        "  sleep_end INTEGER NOT NULL DEFAULT 0,"
+        "  pages_read INTEGER NOT NULL DEFAULT 0,"
         "  PRIMARY KEY (fast_hash, start_time));"
+        "CREATE TABLE IF NOT EXISTS meta ("
+        "  key TEXT PRIMARY KEY,"
+        "  value INTEGER);"
         "CREATE TABLE IF NOT EXISTS retired_hashes ("
         "  old_hash TEXT PRIMARY KEY,"
         "  new_hash TEXT NOT NULL,"
@@ -1447,6 +1457,7 @@ static int sync_readstat_with_redis(const char *url, const char *token,
 
     int s_ok = 0, b_ok = 0, r_ok = 0;
     char *s_cmd = NULL, *b_cmd = NULL, *r_cmd = NULL;
+    char *s_arr = NULL, *b_arr = NULL, *r_arr = NULL;
     if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
         const char *merge_retired_sql =
             "INSERT INTO retired_hashes(old_hash, new_hash, ts) "
@@ -1462,12 +1473,14 @@ static int sync_readstat_with_redis(const char *url, const char *token,
             "WHERE excluded.ts >= retired_hashes.ts;";
 
         const char *merge_sessions_sql =
-            "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered) "
+            "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered, sleep_end, pages_read) "
             "SELECT lower(TRIM(json_extract(value,'$.fast_hash'))), json_extract(value,'$.start_time'), "
             "  json_extract(value,'$.end_time'), "
             "  IFNULL(json_extract(value,'$.active_seconds'),0), "
             "  json_extract(value,'$.pages_start'), json_extract(value,'$.pages_end'), "
-            "  IFNULL(json_extract(value,'$.recovered'),0) "
+            "  IFNULL(json_extract(value,'$.recovered'),0), "
+            "  IFNULL(json_extract(value,'$.sleep_end'),0), "
+            "  IFNULL(json_extract(value,'$.pages_read'),0) "
             "FROM json_each(?1) "
             "WHERE length(TRIM(IFNULL(json_extract(value,'$.fast_hash'),''))) = 32 "
             "  AND json_extract(value,'$.start_time') IS NOT NULL "
@@ -1476,7 +1489,9 @@ static int sync_readstat_with_redis(const char *url, const char *token,
             "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds), "
             "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start), "
             "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END, "
-            "  recovered = MIN(sessions.recovered, excluded.recovered);";
+            "  recovered = MIN(sessions.recovered, excluded.recovered), "
+            "  sleep_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.sleep_end ELSE sessions.sleep_end END, "
+            "  pages_read = MAX(sessions.pages_read, excluded.pages_read);";
 
         const char *merge_books_sql =
             "INSERT INTO books(fast_hash, title, author, cover, cpage, npage, completed, completed_ts, last_seen) "
@@ -1501,7 +1516,7 @@ static int sync_readstat_with_redis(const char *url, const char *token,
             "    ELSE MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)) END, "
             "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));";
 
-        r_ok = merge_redis_json_into_readstat(sdb, r_resp, merge_retired_sql);
+        r_ok = merge_redis_json_into_readstat(sdb, r_resp, merge_retired_sql, &r_arr);
         /* Flatten cross-device retired chains (e.g. A->B + B->C => A->C, B->C); bounded & cycle-safe */
         for (int pass = 0; pass < 16; ++pass) {
             if (sqlite3_exec(sdb,
@@ -1516,8 +1531,8 @@ static int sync_readstat_with_redis(const char *url, const char *token,
                 break;
             }
         }
-        s_ok = merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql);
-        b_ok = merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql);
+        s_ok = merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql, &s_arr);
+        b_ok = merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql, &b_arr);
 
         /* Fold any retired old_hash rows from remote into their replacement new_hash.
            Delete old_hash rows only if the preceding INSERT/merge succeeds. */
@@ -1541,8 +1556,8 @@ static int sync_readstat_with_redis(const char *url, const char *token,
                 NULL, NULL, NULL);
         }
         if (sqlite3_exec(sdb,
-                "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered)"
-                " SELECT r.new_hash, s.start_time, s.end_time, s.active_seconds, s.pages_start, s.pages_end, s.recovered"
+                "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered, sleep_end, pages_read)"
+                " SELECT r.new_hash, s.start_time, s.end_time, s.active_seconds, s.pages_start, s.pages_end, s.recovered, s.sleep_end, s.pages_read"
                 " FROM sessions s JOIN retired_hashes r ON lower(s.fast_hash) = lower(r.old_hash)"
                 " WHERE 1=1"
                 " ON CONFLICT(fast_hash, start_time) DO UPDATE SET"
@@ -1550,7 +1565,9 @@ static int sync_readstat_with_redis(const char *url, const char *token,
                 "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds),"
                 "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start),"
                 "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END,"
-                "  recovered = MIN(sessions.recovered, excluded.recovered);",
+                "  recovered = MIN(sessions.recovered, excluded.recovered),"
+                "  sleep_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.sleep_end ELSE sessions.sleep_end END,"
+                "  pages_read = MAX(sessions.pages_read, excluded.pages_read);",
                 NULL, NULL, NULL) == SQLITE_OK) {
             sqlite3_exec(sdb,
                 "DELETE FROM sessions WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);",
@@ -1563,19 +1580,23 @@ static int sync_readstat_with_redis(const char *url, const char *token,
                 "SELECT IFNULL(json_group_array(json_object("
                 "  'start_time',start_time,'end_time',end_time,"
                 "  'active_seconds',active_seconds,'pages_start',pages_start,"
-                "  'pages_end',pages_end,'recovered',recovered,'fast_hash',fast_hash)), '[]') FROM sessions;", &s_cmd);
+                "  'pages_end',pages_end,'recovered',recovered,"
+                "  'sleep_end',sleep_end,'pages_read',pages_read,'fast_hash',fast_hash)), '[]') FROM sessions;",
+                s_arr, &s_cmd);
         }
         if (b_ok) {
             push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:books",
                 "SELECT IFNULL(json_group_array(json_object("
                 "  'title',title,'author',author,'cover',cover,"
                 "  'cpage',cpage,'npage',npage,'completed',completed,"
-                "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;", &b_cmd);
+                "  'completed_ts',completed_ts,'last_seen',last_seen,'fast_hash',fast_hash)), '[]') FROM books;",
+                b_arr, &b_cmd);
         }
         if (r_ok) {
             push_readstat_table_to_redis_cmd(sdb, url, token, "mylib:readstat:retired",
                 "SELECT IFNULL(json_group_array(json_object("
-                "  'old',old_hash,'new',new_hash,'ts',ts)), '[]') FROM retired_hashes;", &r_cmd);
+                "  'old',old_hash,'new',new_hash,'ts',ts)), '[]') FROM retired_hashes;",
+                r_arr, &r_cmd);
         }
         if (sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL) != SQLITE_OK) {
             sqlite3_exec(sdb, "ROLLBACK", NULL, NULL, NULL);
@@ -1584,6 +1605,9 @@ static int sync_readstat_with_redis(const char *url, const char *token,
             free(r_cmd); r_cmd = NULL;
         }
     }
+    free(s_arr);
+    free(b_arr);
+    free(r_arr);
     free(s_resp);
     free(b_resp);
     free(r_resp);
@@ -3127,15 +3151,17 @@ int bs_apply_book_file_update(const char *explorer_path,
                     sqlite3_finalize(rst);
                 }
                 if (sqlite3_prepare_v2(rs,
-                        "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered)"
-                        " SELECT ?1, start_time, end_time, active_seconds, pages_start, pages_end, recovered"
+                        "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered, sleep_end, pages_read)"
+                        " SELECT ?1, start_time, end_time, active_seconds, pages_start, pages_end, recovered, sleep_end, pages_read"
                         " FROM sessions WHERE lower(fast_hash) = ?2"
                         " ON CONFLICT(fast_hash, start_time) DO UPDATE SET"
                         "  end_time = MAX(sessions.end_time, excluded.end_time),"
                         "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds),"
                         "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start),"
                         "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END,"
-                        "  recovered = MIN(sessions.recovered, excluded.recovered)",
+                        "  recovered = MIN(sessions.recovered, excluded.recovered),"
+                        "  sleep_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.sleep_end ELSE sessions.sleep_end END,"
+                        "  pages_read = MAX(sessions.pages_read, excluded.pages_read)",
                         -1, &rst, NULL) == SQLITE_OK) {
                     sqlite3_bind_text(rst, 1, new_low, 32, SQLITE_TRANSIENT);
                     sqlite3_bind_text(rst, 2, old_low, 32, SQLITE_TRANSIENT);

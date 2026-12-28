@@ -322,7 +322,7 @@ static void load_data() {
         // Exact better-stats pace & session totals (exclude recovered=1 estimates if column exists)
         const char *sql_sess =
             "SELECT lower(fast_hash), IFNULL(SUM(active_seconds),0), "
-            "IFNULL(SUM(CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END),0) "
+            "IFNULL(SUM(pages_read),0) "
             "FROM sessions GROUP BY lower(fast_hash) HAVING SUM(active_seconds) >= 60";
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(bsdb, sql_sess, -1, &stmt, nullptr) == 0 && stmt) {
@@ -368,12 +368,10 @@ static void load_data() {
         }
 
         const char *sql_ppm =
-            "SELECT IFNULL(SUM(CASE WHEN s.pages_end > s.pages_start THEN s.pages_end - s.pages_start ELSE 0 END),0), "
+            "SELECT IFNULL(SUM(s.pages_read),0), "
             "IFNULL(SUM(s.active_seconds)/60.0,0) "
             "FROM sessions s JOIN books b ON b.fast_hash=s.fast_hash "
-            "WHERE s.pages_start IS NOT NULL AND s.pages_end IS NOT NULL "
-            "AND b.npage > 0 AND s.active_seconds > 0 AND s.recovered = 0 "
-            "AND (s.pages_end <= s.pages_start OR (s.pages_end - s.pages_start) * 60.0 / s.active_seconds <= 2.0)";
+            "WHERE b.npage > 0 AND s.active_seconds > 0 AND s.recovered = 0";
         if (sqlite3_prepare_v2(bsdb, sql_ppm, -1, &stmt, nullptr) == 0 && stmt) {
             if (sqlite3_step(stmt) == SQLITE_ROW) {
                 double pg = sqlite3_column_double(stmt, 0);
@@ -430,7 +428,7 @@ static void load_data() {
         std::snprintf(
             q7, sizeof(q7),
             "SELECT (end_time - %lld) / 86400, SUM(active_seconds), "
-            "SUM(CASE WHEN pages_end > pages_start THEN pages_end - pages_start ELSE 0 END) "
+            "IFNULL(SUM(pages_read),0) "
             "FROM sessions WHERE end_time >= %lld "
             "GROUP BY 1, lower(fast_hash) HAVING SUM(active_seconds) >= 60",
             win_start, win_start);
