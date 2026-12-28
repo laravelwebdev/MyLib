@@ -276,10 +276,10 @@ static void draw_category_list_view(int W, int dock_y) {
         int ry = list_top + i * row_h;
         if (start + i < total_items) {
             const CatEntry &ce = list[start + i];
-            r_catlist_rows[i] = {0, ry, W - 20, row_h};
+            r_catlist_rows[i] = {0, ry, W, row_h};
             bool sel = (ce.key == g_active_cat_key);
             if (sel) {
-                FillArea(0, ry + 1, W - 18, row_h - 2, DIVIDER_LIGHT);
+                FillArea(0, ry + 1, W, row_h - 2, DIVIDER_LIGHT);
             }
             DrawLine(mx, ry + row_h - 1, W - mx, ry + row_h - 1, LGRAY);
 
@@ -297,17 +297,6 @@ static void draw_category_list_view(int W, int dock_y) {
         } else {
             r_catlist_rows[i] = {0, 0, 0, 0};
         }
-    }
-
-    // Minimalist vertical scrollbar when multiple pages exist
-    if (total_pages > 1) {
-        int sb_x = W - 14;
-        int sb_y = list_top + 12;
-        int sb_h = list_h - 24;
-        fill_round_rect(sb_x, sb_y, 6, sb_h, 3, BORDER_LIGHT);
-        int th_h = std::max(60, sb_h / total_pages);
-        int th_y = sb_y + ((sb_h - th_h) * g_catlist_page) / (total_pages - 1);
-        fill_round_rect(sb_x, th_y, 6, th_h, 3, DGRAY);
     }
 
     // Pagination footer
