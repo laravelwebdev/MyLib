@@ -353,6 +353,13 @@ static inline ibitmap *get_circle_icon_bmp(int r, int kind, bool inverted, bool 
                         bool t_puff = arc_c(-0.02, -0.05, 0.22, -3.00, -0.15);
                         bool r_puff = arc_c( 0.26,  0.06, 0.16, -1.65, 1.57);
                         on_icon = base_l || l_puff || t_puff || r_puff;
+                    } else if (kind == 7) {
+                        // Crisp minimalist outline download / update arrow icon
+                        bool stem   = (sdf_segment(u, v,  0.00, -0.34,  0.00,  0.14) <= 0.058);
+                        bool head_l = (sdf_segment(u, v, -0.22, -0.06,  0.00,  0.16) <= 0.058);
+                        bool head_r = (sdf_segment(u, v,  0.22, -0.06,  0.00,  0.16) <= 0.058);
+                        bool tray   = (sdf_segment(u, v, -0.30,  0.30,  0.30,  0.30) <= 0.058);
+                        on_icon = stem || head_l || head_r || tray;
                     }
 
                     bool is_black = false;

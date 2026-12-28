@@ -469,6 +469,16 @@ static size_t curl_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata
 
 static int is_sync_cancelled(void);
 
+static void *get_libcurl_cached(void)
+{
+    static void *s_lib = NULL;
+    if (!s_lib) {
+        s_lib = dlopen("libcurl.so.4", RTLD_LAZY);
+        if (!s_lib) s_lib = dlopen("libcurl.so", RTLD_LAZY);
+    }
+    return s_lib;
+}
+
 static int sync_xferinfo_cb(void *p, long long dltotal, long long dlnow,
                             long long ultotal, long long ulnow)
 {
@@ -496,9 +506,7 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
         OPT_NOSIGNAL = 99
     };
 
-    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
-    if (!lib)
-        lib = dlopen("libcurl.so", RTLD_LAZY);
+    void *lib = get_libcurl_cached();
     if (!lib)
         return NULL;
 
@@ -518,13 +526,11 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
 
     if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup
         || !slist_append || !slist_free) {
-        dlclose(lib);
         return NULL;
     }
 
     void *curl = easy_init();
     if (!curl) {
-        dlclose(lib);
         return NULL;
     }
 
@@ -555,7 +561,6 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
     int res = easy_perform(curl);
     slist_free(headers);
     easy_cleanup(curl);
-    dlclose(lib);
 
     if (res != 0 || buf.overflow || !buf.data || buf.size == 0) {
         free(buf.data);
@@ -890,9 +895,12 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                             if (gh) { hmap = gh; hmap_cap = nc; }
                         }
                         if (hmap_count < hmap_cap) {
-                            hmap[hmap_count].hash = dup_lower_ascii(b->pb_fast_hash);
-                            hmap[hmap_count].row_idx = new_idx;
-                            ++hmap_count;
+                            char *lh = dup_lower_ascii(b->pb_fast_hash);
+                            if (lh) {
+                                hmap[hmap_count].hash = lh;
+                                hmap[hmap_count].row_idx = new_idx;
+                                ++hmap_count;
+                            }
                         }
                         if (fname && *fname) {
                             char *fl = dup_lower_ascii(fname);
@@ -924,11 +932,11 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
             free(r->category);
             r->category = dup_str(b->category);
         }
-        int changed = strcmp(r->title, b->title) != 0
-            || strcmp(r->author, b->authors) != 0
-            || strcmp(r->series, b->series) != 0
+        int changed = strcmp(r->title ? r->title : "", b->title ? b->title : "") != 0
+            || strcmp(r->author ? r->author : "", b->authors ? b->authors : "") != 0
+            || strcmp(r->series ? r->series : "", b->series ? b->series : "") != 0
             || !opt_f64_eq(r->has_num, r->numinseries, b->has_num, b->numinseries)
-            || strcmp(r->description, b->description) != 0;
+            || strcmp(r->description ? r->description : "", b->description ? b->description : "") != 0;
         if (!changed) {
             if (b->drive_file_id && *b->drive_file_id && up_dfid) {
                 sqlite3_reset(up_dfid);
@@ -1363,13 +1371,19 @@ static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
     (void)token;
 }
 
-static void sync_readstat_with_redis(const char *url, const char *token,
-                                     bs_db_fix_progress_cb cb)
+static int sync_readstat_with_redis(const char *url, const char *token,
+                                    bs_db_fix_progress_cb cb)
 {
     report_prog(cb, 50, "Syncing reading stats with Redis...");
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
-    char *b_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
-    char *r_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:retired\"]");
+    char *b_resp = is_sync_cancelled() ? NULL : upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
+    char *r_resp = is_sync_cancelled() ? NULL : upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:retired\"]");
+    if (is_sync_cancelled()) {
+        free(s_resp);
+        free(b_resp);
+        free(r_resp);
+        return 0;
+    }
 
     sqlite3 *sdb = NULL;
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &sdb,
@@ -1378,7 +1392,7 @@ static void sync_readstat_with_redis(const char *url, const char *token,
         free(s_resp);
         free(b_resp);
         free(r_resp);
-        return;
+        return 0;
     }
     sqlite3_busy_timeout(sdb, 5000);
 
@@ -1549,44 +1563,49 @@ static void sync_readstat_with_redis(const char *url, const char *token,
 
     sqlite3_close(sdb);
 
+    int push_ok = 1;
     if (s_cmd) {
         char *r1 = upstash_post_cmd(url, token, s_cmd);
+        if (!r1) push_ok = 0;
         free(r1);
         free(s_cmd);
     }
     if (b_cmd) {
         char *r2 = upstash_post_cmd(url, token, b_cmd);
+        if (!r2) push_ok = 0;
         free(r2);
         free(b_cmd);
     }
     if (r_cmd) {
         char *r3 = upstash_post_cmd(url, token, r_cmd);
+        if (!r3) push_ok = 0;
         free(r3);
         free(r_cmd);
     }
+    return push_ok;
 }
 
 /* ─── Two-way merge sync for explorer-3.db state (position, favorite, collections) ─── */
 
-static void sync_explorer_state_with_redis(const char *explorer_path,
-                                           const char *url, const char *token,
-                                           bs_db_fix_progress_cb cb)
+static int sync_explorer_state_with_redis(const char *explorer_path,
+                                          const char *url, const char *token,
+                                          bs_db_fix_progress_cb cb)
 {
     if (!explorer_path || !*explorer_path || !url || !*url || !token || !*token)
-        return;
+        return 1;
 
     report_prog(cb, 98, "Syncing positions, favorites & collections...");
     char *resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:explorer:state\"]");
     if (!resp || !*resp) {
         free(resp);
-        return;
+        return 0;
     }
 
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(explorer_path, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK || !db) {
         if (db) sqlite3_close(db);
         free(resp);
-        return;
+        return 0;
     }
     sqlite3_busy_timeout(db, 5000);
 
@@ -1621,7 +1640,7 @@ static void sync_explorer_state_with_redis(const char *explorer_path,
     if (!valid || has_err || (!is_null_key && !state_json)) {
         free(state_json);
         sqlite3_close(db);
-        return;
+        return 0;
     }
 
     char *push_cmd = NULL;
@@ -1902,23 +1921,27 @@ static void sync_explorer_state_with_redis(const char *explorer_path,
     free(state_json);
     sqlite3_close(db);
 
+    int push_ok = 1;
     if (push_cmd) {
         char *pr = upstash_post_cmd(url, token, push_cmd);
+        if (!pr) push_ok = 0;
         free(pr);
         free(push_cmd);
     }
+    return push_ok;
 }
 
 static volatile int *g_db_fix_cancel_flag = NULL;
 
 void bs_db_fix_set_cancel_flag(volatile int *flag)
 {
-    g_db_fix_cancel_flag = flag;
+    __atomic_store_n(&g_db_fix_cancel_flag, flag, __ATOMIC_RELEASE);
 }
 
 static int is_sync_cancelled(void)
 {
-    return (g_db_fix_cancel_flag && *g_db_fix_cancel_flag) ? 1 : 0;
+    volatile int *flag = __atomic_load_n(&g_db_fix_cancel_flag, __ATOMIC_ACQUIRE);
+    return (flag && __atomic_load_n(flag, __ATOMIC_ACQUIRE) != 0) ? 1 : 0;
 }
 
 static int download_url_to_file_ex(void *curl,
@@ -1950,9 +1973,8 @@ static int download_missing_covers_batch(const fixer_book_list *books,
     }
     if (total_missing == 0) return 0;
 
-    /* Reuse one libcurl dlopen + CURL handle across the entire batch for HTTP/TLS keep-alive. */
-    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
-    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    /* Reuse one cached libcurl handle + CURL easy handle across the entire batch for HTTP/TLS keep-alive. */
+    void *lib = get_libcurl_cached();
     if (!lib) return 0;
 
     typedef void *(*init_fn)(void);
@@ -1967,13 +1989,11 @@ static int download_missing_covers_batch(const fixer_book_list *books,
     reset_fn easy_reset = (reset_fn)dlsym(lib, "curl_easy_reset");
     cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
     if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup) {
-        dlclose(lib);
         return 0;
     }
 
     void *curl = easy_init();
     if (!curl) {
-        dlclose(lib);
         return 0;
     }
 
@@ -2007,7 +2027,6 @@ static int download_missing_covers_batch(const fixer_book_list *books,
     }
 
     easy_cleanup(curl);
-    dlclose(lib);
     return downloaded;
 }
 
@@ -2303,8 +2322,10 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     }
 
     /* Pull & merge remote readstat before explorer-3.db restore so fresh progress applies on Sync #1. */
+    int redis_push_ok = 1;
     if (do_redis) {
-        sync_readstat_with_redis(url, token, cb);
+        if (!sync_readstat_with_redis(url, token, cb))
+            redis_push_ok = 0;
     }
 
     /* Back up and modify explorer-3.db only when DB operations are requested. */
@@ -2379,7 +2400,8 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         out->system_folders_cleaned = clean_system_folders(storage_root);
     }
     if (do_redis && !is_sync_cancelled()) {
-        sync_explorer_state_with_redis(explorer_path, url, token, cb);
+        if (!sync_explorer_state_with_redis(explorer_path, url, token, cb))
+            redis_push_ok = 0;
     }
     int was_cancelled = is_sync_cancelled();
     report_prog(cb, 100, was_cancelled ? "Sync cancelled." : "Sync complete.");
@@ -2393,6 +2415,10 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
             if (out->progress_fixed > 0) {
                 n = snprintf(p, rem, "Reading progress restored: %d\n", out->progress_fixed);
+                if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
+            }
+            if (!redis_push_ok) {
+                n = snprintf(p, rem, "Warning: remote Redis push incomplete\n");
                 if (n > 0 && (size_t)n < rem) { p += n; rem -= (size_t)n; wrote++; }
             }
         }
@@ -2437,7 +2463,8 @@ static int download_url_to_file_ex(void *curl,
         OPT_TIMEOUT = 13,
         OPT_CONNECTTIMEOUT = 78,
         OPT_SSL_VERIFYPEER = 64,
-        OPT_SSL_VERIFYHOST = 81
+        OPT_SSL_VERIFYHOST = 81,
+        OPT_NOSIGNAL = 99
     };
 
     if (!curl || !easy_setopt || !easy_perform || !url || !out_path) return 0;
@@ -2453,6 +2480,7 @@ static int download_url_to_file_ex(void *curl,
     easy_setopt(curl, OPT_TIMEOUT, 12L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    easy_setopt(curl, OPT_NOSIGNAL, 1L);
     easy_setopt(curl, OPT_NOPROGRESS, 0L);
     easy_setopt(curl, OPT_XFERINFOFUNCTION, sync_xferinfo_cb);
     easy_setopt(curl, OPT_XFERINFODATA, NULL);
@@ -2561,6 +2589,7 @@ static int gdrive_xferinfo_cb(void *clientp, long long dltotal, long long dlnow,
 {
     (void)ultotal;
     (void)ulnow;
+    if (is_sync_cancelled()) return 1;
     gdrive_prog_ctx *ctx = (gdrive_prog_ctx *)clientp;
     if (ctx && ctx->cb && dltotal > 0) {
         int pct = (int)((dlnow * 100LL) / dltotal);
@@ -2693,11 +2722,11 @@ int bs_download_book_from_gdrive(const char *config_path,
         OPT_TIMEOUT = 13,
         OPT_CONNECTTIMEOUT = 78,
         OPT_SSL_VERIFYPEER = 64,
-        OPT_SSL_VERIFYHOST = 81
+        OPT_SSL_VERIFYHOST = 81,
+        OPT_NOSIGNAL = 99
     };
 
-    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
-    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    void *lib = get_libcurl_cached();
     if (!lib) {
         sqlite3_close(mem);
         if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "libcurl unavailable");
@@ -2718,7 +2747,6 @@ int bs_download_book_from_gdrive(const char *config_path,
     slist_append_fn slist_append = (slist_append_fn)dlsym(lib, "curl_slist_append");
     slist_free_fn slist_free = (slist_free_fn)dlsym(lib, "curl_slist_free_all");
     if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup || !slist_append || !slist_free) {
-        dlclose(lib);
         sqlite3_close(mem);
         if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "libcurl symbol missing");
         return -1;
@@ -2726,13 +2754,35 @@ int bs_download_book_from_gdrive(const char *config_path,
 
     /* Step 1: Exchange refresh_token for access_token */
     report_prog(cb, 5, "Authenticating with Google Drive...");
-    char post_body[1200];
+    char enc_id[512], enc_sec[512], enc_ref[1024];
+    {
+        const char *srcs[3] = {gd_id, gd_secret, gd_refresh};
+        char *dsts[3] = {enc_id, enc_sec, enc_ref};
+        size_t caps[3] = {sizeof(enc_id), sizeof(enc_sec), sizeof(enc_ref)};
+        static const char *hx = "0123456789ABCDEF";
+        for (int k = 0; k < 3; ++k) {
+            const char *s = srcs[k];
+            char *d = dsts[k];
+            size_t cap = caps[k], j = 0;
+            for (; *s && j + 4 < cap; ++s) {
+                unsigned char c = (unsigned char)*s;
+                if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+                    d[j++] = (char)c;
+                } else {
+                    d[j++] = '%';
+                    d[j++] = hx[(c >> 4) & 0xF];
+                    d[j++] = hx[c & 0xF];
+                }
+            }
+            d[j] = '\0';
+        }
+    }
+    char post_body[2200];
     snprintf(post_body, sizeof(post_body),
              "grant_type=refresh_token&client_id=%s&client_secret=%s&refresh_token=%s",
-             gd_id, gd_secret, gd_refresh);
+             enc_id, enc_sec, enc_ref);
     void *curl = easy_init();
     if (!curl) {
-        dlclose(lib);
         sqlite3_close(mem);
         return -1;
     }
@@ -2747,6 +2797,7 @@ int bs_download_book_from_gdrive(const char *config_path,
     easy_setopt(curl, OPT_TIMEOUT, 20L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    easy_setopt(curl, OPT_NOSIGNAL, 1L);
     int trc = easy_perform(curl);
     easy_cleanup(curl);
 
@@ -2758,7 +2809,6 @@ int bs_download_book_from_gdrive(const char *config_path,
     sqlite3_close(mem);
 
     if (!access_token[0]) {
-        dlclose(lib);
         if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "GDrive auth failed");
         return -1;
     }
@@ -2768,7 +2818,6 @@ int bs_download_book_from_gdrive(const char *config_path,
     snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
     FILE *fp = fopen(tmp, "wb");
     if (!fp) {
-        dlclose(lib);
         if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "Cannot write file");
         return -1;
     }
@@ -2785,7 +2834,6 @@ int bs_download_book_from_gdrive(const char *config_path,
         fclose(fp);
         unlink(tmp);
         slist_free(headers);
-        dlclose(lib);
         if (msg_out && msg_sz > 0) snprintf(msg_out, msg_sz, "curl init failed");
         return -1;
     }
@@ -2805,12 +2853,12 @@ int bs_download_book_from_gdrive(const char *config_path,
     easy_setopt(curl, OPT_TIMEOUT, 120L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
+    easy_setopt(curl, OPT_NOSIGNAL, 1L);
 
     int drc = easy_perform(curl);
     fclose(fp);
     slist_free(headers);
     easy_cleanup(curl);
-    dlclose(lib);
 
     struct stat st_out;
     if (drc != 0 || stat(tmp, &st_out) != 0 || st_out.st_size < 128) {
@@ -2829,8 +2877,7 @@ int bs_download_book_from_gdrive(const char *config_path,
 
 static int download_url_to_file(const char *url, const char *out_path)
 {
-    void *lib = dlopen("libcurl.so.4", RTLD_LAZY);
-    if (!lib) lib = dlopen("libcurl.so", RTLD_LAZY);
+    void *lib = get_libcurl_cached();
     if (!lib) return 0;
 
     typedef void *(*init_fn)(void);
@@ -2845,17 +2892,14 @@ static int download_url_to_file(const char *url, const char *out_path)
     reset_fn easy_reset = (reset_fn)dlsym(lib, "curl_easy_reset");
     cleanup_fn easy_cleanup = (cleanup_fn)dlsym(lib, "curl_easy_cleanup");
     if (!easy_init || !easy_setopt || !easy_perform || !easy_cleanup) {
-        dlclose(lib);
         return 0;
     }
     void *curl = easy_init();
     if (!curl) {
-        dlclose(lib);
         return 0;
     }
     int ok = download_url_to_file_ex(curl, easy_setopt, easy_perform, easy_reset, url, out_path);
     easy_cleanup(curl);
-    dlclose(lib);
     return ok;
 }
 

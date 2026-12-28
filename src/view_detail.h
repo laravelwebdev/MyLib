@@ -139,7 +139,18 @@ static void draw_detail_desc_section(int W, int dock_y, int idx, int syn_y) {
     if (syn_h > 60) {
         SetFont(f_small, BLACK);
         int line_h = 44;
-        auto dlines = wrap_words_into_lines(syn_txt, syn_w - 20);
+        static long long s_wrap_book_id = -1;
+        static int s_wrap_w = 0;
+        static size_t s_wrap_len = 0;
+        static std::vector<std::vector<std::string>> s_wrap_lines;
+        long long cur_bid = (idx >= 0 && idx < static_cast<int>(all_books.size())) ? all_books[idx].id : -1;
+        if (cur_bid != s_wrap_book_id || (syn_w - 20) != s_wrap_w || syn_txt.size() != s_wrap_len) {
+            s_wrap_book_id = cur_bid;
+            s_wrap_w = syn_w - 20;
+            s_wrap_len = syn_txt.size();
+            s_wrap_lines = wrap_words_into_lines(syn_txt, s_wrap_w);
+        }
+        const auto &dlines = s_wrap_lines;
         int vis_lines = std::max(1, syn_h / line_h);
         int total_lines = static_cast<int>(dlines.size());
         g_desc_max_scroll = std::max(0, total_lines - vis_lines);

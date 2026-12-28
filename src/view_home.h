@@ -215,7 +215,14 @@ static void draw_filter_hub_view(int W, int dock_y) {
         int ry = box_y + i * row_h;
         r_fhub_lib[i] = {mx, ry, cw, row_h};
         if (i > 0) DrawLine(mx + 28, ry, mx + cw - 28, ry, DIVIDER_SOFT);
+        bool is_genre_cur = false;
+        if (lib_kinds[i] == 1) {
+            for (const auto &ge : g_cat_genre) {
+                if (ge.key == g_active_cat_key) { is_genre_cur = true; break; }
+            }
+        }
         bool is_cur = (lib_kinds[i] == 5 && g_active_cat_key.rfind("COLLECTION: ", 0) == 0) ||
+                      is_genre_cur ||
                       (lib_kinds[i] == 2 && g_active_cat_key.rfind("SERIES: ", 0) == 0) ||
                       (lib_kinds[i] == 3 && g_active_cat_key.rfind("AUTHOR: ", 0) == 0);
         if (is_cur) FillArea(mx + 1, ry + 1, cw - 2, row_h - 2, BG_ACTIVE);
@@ -390,17 +397,19 @@ static void draw_ui() {
         return;
     }
 
-    // NEW HOME (g_page == 0): 4x3 Book Grid with fixed-size category title + grouped count pill & 3 circular icon buttons
+    // NEW HOME (g_page == 0): 4x3 Book Grid with fixed-size category title + grouped count pill & 4 circular icon buttons
     int mx = 56;
     int hdr_y = 14;
     int btn_r = 36;
     int btn_gap = 22;
     int btn_cy = hdr_y + btn_r + 2;
-    int sync_cx = W - mx - btn_r;
-    int stats_cx = sync_cx - btn_r * 2 - btn_gap;
+    int update_cx = W - mx - btn_r;
+    int sync_cx   = update_cx - btn_r * 2 - btn_gap;
+    int stats_cx  = sync_cx - btn_r * 2 - btn_gap;
     int search_cx = stats_cx - btn_r * 2 - btn_gap;
     int hit_pad = 10;
 
+    r_update_btn  = {update_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_books_badge = {sync_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_stats_btn   = {stats_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
     r_search_btn  = {search_cx - btn_r - hit_pad, btn_cy - btn_r - hit_pad, (btn_r + hit_pad) * 2, (btn_r + hit_pad) * 2};
@@ -409,6 +418,13 @@ static void draw_ui() {
     draw_circle_icon_btn(search_cx, btn_cy, btn_r, 0, has_search);
     draw_circle_icon_btn(stats_cx, btn_cy, btn_r, 1, false);
     draw_circle_icon_btn(sync_cx, btn_cy, btn_r, 2, false);
+    draw_circle_icon_btn(update_cx, btn_cy, btn_r, 7, g_update_state != 0);
+    if (g_update_available) {
+        int dx = update_cx + btn_r - 8;
+        int dy = btn_cy - btn_r + 8;
+        DrawCircle(dx, dy, 12, WHITE);
+        DrawCircle(dx, dy, 9, BLACK);
+    }
 
     // Count pill grouped directly beside the 3 circular icon buttons (matching Year page pill)
     int total_items = static_cast<int>(cat_book_indices.size());
@@ -423,17 +439,13 @@ static void draw_ui() {
     DrawRect(pill_x, pill_y, pill_w, pill_h, LGRAY);
     DrawTextRect(pill_x, pill_y, pill_w, pill_h, cbuf, ALIGN_CENTER | VALIGN_MIDDLE);
 
-    // Left: <  ALL BOOKS ▾  >  (fixed large bold font, truncate with "..." instead of shrinking)
-    int left_prev_x = mx - 12;
-    r_cat_prev = {left_prev_x, hdr_y, 56, 74};
-    draw_chevron_left(left_prev_x + 22, btn_cy, 10, BLACK);
-
+    // Left: ALL BOOKS ▾  (fixed large bold font, truncate with "..." instead of shrinking)
     std::string cat_label = has_search
         ? ("SEARCH: " + upper_str(g_search_query))
         : upper_str(g_active_cat_label.empty() ? "ALL BOOKS" : g_active_cat_label);
-    int lbl_x = mx + 46;
+    int lbl_x = mx;
     int max_left_x = pill_x - 24;
-    int max_cat_w = max_left_x - lbl_x - 36 - 48;
+    int max_cat_w = max_left_x - lbl_x - 36;
     if (max_cat_w < 140) max_cat_w = 140;
     SetFont(f_title, BLACK);
     int lw = std::min(max_cat_w, StringWidth(cat_label.c_str()));
@@ -443,11 +455,8 @@ static void draw_ui() {
     for (int r = 0; r < 8; ++r) {
         DrawLine(caret_x - (8 - r), btn_cy - 3 + r, caret_x + (8 - r), btn_cy - 3 + r, BLACK);
     }
-    int next_x = caret_x + 26;
-    r_cat_next = {next_x - 6, hdr_y, 56, 74};
-    draw_chevron_right(next_x + 18, btn_cy, 10, BLACK);
 
-    r_cat_label_btn = {lbl_x - 4, hdr_y, (caret_x + 14) - (lbl_x - 4), 74};
+    r_cat_label_btn = {lbl_x - 4, hdr_y, (caret_x + 20) - (lbl_x - 4), 74};
 
     DrawLine(mx, 102, W - mx, 102, LGRAY);
 
@@ -508,6 +517,8 @@ static void draw_ui() {
 
     if (g_sync_state == 1) {
         draw_sync_options_modal(W, dock_y);
+    } else if (g_update_state != 0) {
+        draw_update_modal(W, dock_y);
     }
 
     draw_cover_popups(W, dock_y);

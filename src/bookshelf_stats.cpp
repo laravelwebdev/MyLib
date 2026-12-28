@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <unordered_map>
 #include <vector>
+#include "app_updater.h"
 #include "app_utils.h"
 #include "autostart.h"
 #include "config.h"
@@ -248,7 +249,6 @@ static Rect r_quote_box;
 static Rect r_detail_rel[3];
 static int g_detail_rel_count[3] = {0, 0, 0};
 static int g_detail_syn_y = 964;
-static Rect r_cat_prev, r_cat_next;
 static Rect r_cat_label_btn;
 
 // Category Picker Popup state (tap "ALL BOOKS v" in Home header)
@@ -295,6 +295,24 @@ static bool g_sync_opt_cleanup = true;
 static bool g_sync_opt_covers = false;
 static Rect r_sync_box, r_sync_opts[3];
 static Rect r_sync_primary, r_sync_cancel;
+static Rect r_update_btn;
+static Rect r_update_box, r_update_row_check, r_update_row_install;
+static Rect r_update_btn_left, r_update_btn_right;
+// 0=closed, 1=entry (check / install row), 2=checking, 3=up-to-date, 4=changelog, 5=downloading/installing, 6=restart ready, 7=error
+static int g_update_state = 0;
+static bool g_update_available = false;
+static bool g_update_from_cache = false;
+static mylib_update_info g_update_info{};
+static char g_update_last_checked[64] = "";
+static char g_update_error[160] = "";
+static int g_update_phase = 0; // 0=downloading, 1=verifying, 2=installing
+static int g_update_pct = 0;
+static long long g_update_dlnow = 0;
+static long long g_update_dltotal = 0;
+static volatile int g_update_cancelled = 0;
+static bool g_update_in_progress = false;
+static int g_update_job_kind = 0; // 1=check, 2=install
+static int g_update_last_error_kind = 1; // 1=check, 2=install
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
 
@@ -624,6 +642,9 @@ static ibitmap *get_mini_cover_ref(const BsBookRef &ref, int tw, int th) {
             bmp = find_cached_cover(h, "", 1, tw, th);
         }
     }
+    if (g_mini_covers.size() >= 64) {
+        clear_mini_covers();
+    }
     g_mini_covers[key] = bmp;
     return bmp;
 }
@@ -684,6 +705,7 @@ static int count_cat_entry_by_key(const std::vector<CatEntry> &list, const std::
 }
 
 #include "view_detail.h"
+#include "view_update.h"
 #include "view_home.h"
 static bool g_app_visible = true;
 
@@ -725,14 +747,20 @@ struct SyncWorkerState {
     int flags = 0;
     int pct = 0;
     std::string step;
+    std::string last_drawn_step;
+    int last_drawn_pct = -1;
     int rc = -1;
     bs_db_fix_result res{};
 };
 
 static SyncWorkerState g_sync_worker;
 
+static void set_sync_cancelled(int v) {
+    __atomic_store_n(&g_sync_cancelled, v, __ATOMIC_RELEASE);
+}
+
 static void on_sync_cancel_btn(int /*button*/) {
-    g_sync_cancelled = 1;
+    set_sync_cancelled(1);
 }
 
 static void sync_worker_progress_cb(int pct, const char *step) {
@@ -780,15 +808,15 @@ static void poll_sync_worker() {
         }
     }
 
-    static std::string s_last_step;
-    static int s_last_pct = -1;
     if (!done) {
-        if (!g_sync_cancelled) {
+        if (__atomic_load_n(&g_sync_cancelled, __ATOMIC_ACQUIRE) == 0) {
             bool is_cover = (cur.rfind("Downloading cover", 0) == 0);
-            bool step_changed = (!is_cover && cur != s_last_step);
-            if (step_changed || pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 5) {
-                s_last_step = cur;
-                s_last_pct = pct;
+            bool step_changed = (!is_cover && cur != g_sync_worker.last_drawn_step);
+            if (step_changed || pct <= 0 || pct >= 100 ||
+                g_sync_worker.last_drawn_pct < 0 || pct < g_sync_worker.last_drawn_pct ||
+                pct - g_sync_worker.last_drawn_pct >= 5) {
+                g_sync_worker.last_drawn_step = cur;
+                g_sync_worker.last_drawn_pct = pct;
                 UpdateProgressbar(cur.c_str(), pct);
             }
         }
@@ -796,8 +824,8 @@ static void poll_sync_worker() {
         return;
     }
 
-    s_last_step.clear();
-    s_last_pct = -1;
+    g_sync_worker.last_drawn_step.clear();
+    g_sync_worker.last_drawn_pct = -1;
     if (g_sync_worker.thread_started) {
         pthread_join(g_sync_worker.thread, nullptr);
         g_sync_worker.thread_started = false;
@@ -907,6 +935,7 @@ static void open_book_idx(int idx) {
     if (download_book_with_native_progress(
             b, b.fast_hash.c_str(), "DOWNLOAD BOOK",
             "Connecting to Google Drive...", out_p, msg, sizeof(msg))) {
+        out_p = fix_downloaded_book_extension(out_p);
         std::string real_hash = compute_fast_hash_hex(out_p, b.fast_hash);
         bs_register_local_book_file(MYLIB_EXPLORER_DB, b.id, real_hash.c_str(), out_p.c_str());
         if (!real_hash.empty() && real_hash != b.fast_hash) {
@@ -957,6 +986,7 @@ static void run_cover_download_action() {
     CloseProgressbar();
 
     if (rc == 0) {
+        clear_cover_dir_cache();
         if (bk.cover_hero && bk.cover_hero != bk.cover_thumb && bk.cover_hero != bk.cover_gal) std::free(bk.cover_hero);
         if (bk.cover_gal && bk.cover_gal != bk.cover_thumb) std::free(bk.cover_gal);
         if (bk.cover_thumb) std::free(bk.cover_thumb);
@@ -1080,6 +1110,253 @@ static void redraw_sync_modal_partial() {
     PartialUpdate(r_sync_box.x, r_sync_box.y, r_sync_box.w, r_sync_box.h);
 }
 
+struct UpdateWorkerState {
+    std::mutex mu;
+    pthread_t thread{};
+    bool thread_started = false;
+    bool done = false;
+    int kind = 0; // 1=check, 2=install
+    int rc = -1;
+    int phase = 0;
+    int pct = 0;
+    long long dlnow = 0;
+    long long dltotal = 0;
+    int last_drawn_phase = -1;
+    int last_drawn_pct = -1;
+    mylib_update_info info{};
+    char err[160] = "";
+};
+
+static UpdateWorkerState g_update_worker;
+
+static void set_update_cancelled(int v) {
+    __atomic_store_n(&g_update_cancelled, v, __ATOMIC_RELEASE);
+}
+
+static void load_cached_update_on_startup() {
+    mylib_update_info cached{};
+    if (mylib_update_load_cache(&cached) == 0 && cached.valid) {
+        g_update_info = cached;
+        g_update_available = true;
+        g_update_from_cache = true;
+        std::snprintf(g_update_last_checked, sizeof(g_update_last_checked), "%s", cached.checked_at);
+    }
+}
+
+static void redraw_update_modal_partial() {
+    int W = ScreenWidth();
+    int H = ScreenHeight();
+    if (W <= 0 || W > 2000) W = 1264;
+    if (H <= 0 || H > 2000) H = 1680;
+    int PH = PanelHeight();
+    if (PH < 60 || PH > 140) PH = 96;
+    int dock_y = (H - PH) - 16;
+    draw_update_modal(W, dock_y);
+    PartialUpdate(r_update_box.x, r_update_box.y, r_update_box.w, r_update_box.h);
+}
+
+static void update_worker_progress_cb(int phase, int pct, long long dlnow, long long dltotal, void * /*ud*/) {
+    std::lock_guard<std::mutex> lk(g_update_worker.mu);
+    g_update_worker.phase = phase;
+    g_update_worker.pct = pct;
+    g_update_worker.dlnow = dlnow;
+    g_update_worker.dltotal = dltotal;
+}
+
+static void *update_worker_thread_fn(void * /*arg*/) {
+    int kind = 0;
+    mylib_update_info req{};
+    {
+        std::lock_guard<std::mutex> lk(g_update_worker.mu);
+        kind = g_update_worker.kind;
+        req = g_update_worker.info;
+    }
+    char err[160] = "";
+    int rc = -1;
+    if (kind == 1) {
+        mylib_update_info out{};
+        rc = mylib_update_check(MYLIB_UPDATE_MANIFEST_URL, &out, &g_update_cancelled, err, sizeof(err));
+        std::lock_guard<std::mutex> lk(g_update_worker.mu);
+        g_update_worker.rc = rc;
+        if (rc == 0) g_update_worker.info = out;
+        std::snprintf(g_update_worker.err, sizeof(g_update_worker.err), "%s", err);
+        g_update_worker.done = true;
+    } else if (kind == 2) {
+        rc = mylib_update_download_and_install(&req, update_worker_progress_cb, nullptr, &g_update_cancelled, err, sizeof(err));
+        std::lock_guard<std::mutex> lk(g_update_worker.mu);
+        g_update_worker.rc = rc;
+        std::snprintf(g_update_worker.err, sizeof(g_update_worker.err), "%s", err);
+        g_update_worker.done = true;
+    }
+    return nullptr;
+}
+
+static void poll_update_worker() {
+    if (!g_update_in_progress) return;
+    bool done = false;
+    int kind = 0, rc = -1, phase = 0, pct = 0;
+    long long dlnow = 0, dltotal = 0;
+    mylib_update_info out{};
+    char err[160] = "";
+    {
+        std::lock_guard<std::mutex> lk(g_update_worker.mu);
+        done = g_update_worker.done;
+        kind = g_update_worker.kind;
+        rc = g_update_worker.rc;
+        phase = g_update_worker.phase;
+        pct = g_update_worker.pct;
+        dlnow = g_update_worker.dlnow;
+        dltotal = g_update_worker.dltotal;
+        out = g_update_worker.info;
+        std::snprintf(err, sizeof(err), "%s", g_update_worker.err);
+    }
+
+    if (!done) {
+        if (kind == 2 && g_update_state == 5) {
+            bool changed = (phase != g_update_worker.last_drawn_phase) ||
+                           (pct <= 0) || (pct >= 100) ||
+                           (g_update_worker.last_drawn_pct < 0) ||
+                           (pct - g_update_worker.last_drawn_pct >= 10);
+            if (changed) {
+                g_update_worker.last_drawn_phase = phase;
+                g_update_worker.last_drawn_pct = pct;
+                g_update_phase = phase;
+                g_update_pct = pct;
+                g_update_dlnow = dlnow;
+                g_update_dltotal = dltotal;
+                redraw_update_modal_partial();
+            }
+        }
+        SetHardTimer("update_poll", poll_update_worker, 250);
+        return;
+    }
+
+    g_update_worker.last_drawn_phase = -1;
+    g_update_worker.last_drawn_pct = -1;
+    if (g_update_worker.thread_started) {
+        pthread_join(g_update_worker.thread, nullptr);
+        g_update_worker.thread_started = false;
+    }
+    g_update_in_progress = false;
+    g_update_job_kind = 0;
+
+    if (rc == -2) {
+        g_update_state = 1;
+        draw_ui();
+        return;
+    }
+
+    if (kind == 1) {
+        if (rc == 0 && out.valid) {
+            std::snprintf(g_update_last_checked, sizeof(g_update_last_checked), "%s", out.checked_at);
+            if (mylib_update_is_newer(&out)) {
+                g_update_info = out;
+                g_update_available = true;
+                g_update_from_cache = false;
+                g_update_state = 1; // back to modal with new "Install Update" row
+            } else {
+                g_update_available = false;
+                g_update_from_cache = false;
+                g_update_state = 3; // Up to date
+            }
+        } else {
+            std::snprintf(g_update_error, sizeof(g_update_error), "%s", err[0] ? err : "Unable to reach update server");
+            g_update_last_error_kind = 1;
+            g_update_state = 7;
+        }
+    } else if (kind == 2) {
+        if (rc == 0) {
+            g_update_available = false;
+            g_update_from_cache = false;
+            g_update_state = 6; // Ready to restart
+        } else {
+            std::snprintf(g_update_error, sizeof(g_update_error), "%s", err[0] ? err : "Update failed");
+            g_update_last_error_kind = 2;
+            g_update_state = 7;
+        }
+    }
+    draw_ui();
+}
+
+static void start_update_check() {
+    if (g_update_in_progress || g_sync_in_progress) return;
+    if (!require_network()) {
+        std::snprintf(g_update_error, sizeof(g_update_error), "No Wi-Fi connection");
+        g_update_last_error_kind = 1;
+        g_update_state = 7;
+        draw_ui();
+        return;
+    }
+    set_update_cancelled(0);
+    g_update_in_progress = true;
+    g_update_job_kind = 1;
+    g_update_state = 2;
+    {
+        std::lock_guard<std::mutex> lk(g_update_worker.mu);
+        g_update_worker.done = false;
+        g_update_worker.kind = 1;
+        g_update_worker.rc = -1;
+        g_update_worker.last_drawn_phase = -1;
+        g_update_worker.last_drawn_pct = -1;
+        g_update_worker.err[0] = '\0';
+    }
+    draw_ui();
+    if (pthread_create(&g_update_worker.thread, nullptr, update_worker_thread_fn, nullptr) == 0) {
+        g_update_worker.thread_started = true;
+        SetHardTimer("update_poll", poll_update_worker, 250);
+    } else {
+        g_update_in_progress = false;
+        g_update_job_kind = 0;
+        std::snprintf(g_update_error, sizeof(g_update_error), "Failed to start update thread");
+        g_update_state = 7;
+        draw_ui();
+    }
+}
+
+static void start_update_install() {
+    if (g_update_in_progress || g_sync_in_progress || !g_update_available || !g_update_info.valid) return;
+    if (!require_network()) {
+        std::snprintf(g_update_error, sizeof(g_update_error), "Connect to Wi-Fi to download");
+        g_update_last_error_kind = 2;
+        g_update_state = 7;
+        draw_ui();
+        return;
+    }
+    set_update_cancelled(0);
+    g_update_in_progress = true;
+    g_update_job_kind = 2;
+    g_update_phase = 0;
+    g_update_pct = 0;
+    g_update_dlnow = 0;
+    g_update_dltotal = g_update_info.size;
+    g_update_state = 5;
+    {
+        std::lock_guard<std::mutex> lk(g_update_worker.mu);
+        g_update_worker.done = false;
+        g_update_worker.kind = 2;
+        g_update_worker.rc = -1;
+        g_update_worker.phase = 0;
+        g_update_worker.pct = 0;
+        g_update_worker.dlnow = 0;
+        g_update_worker.dltotal = g_update_info.size;
+        g_update_worker.last_drawn_phase = -1;
+        g_update_worker.last_drawn_pct = -1;
+        g_update_worker.info = g_update_info;
+        g_update_worker.err[0] = '\0';
+    }
+    draw_ui();
+    if (pthread_create(&g_update_worker.thread, nullptr, update_worker_thread_fn, nullptr) == 0) {
+        g_update_worker.thread_started = true;
+        SetHardTimer("update_poll", poll_update_worker, 250);
+    } else {
+        g_update_in_progress = false;
+        g_update_job_kind = 0;
+        std::snprintf(g_update_error, sizeof(g_update_error), "Failed to start installer thread");
+        g_update_state = 7;
+        draw_ui();
+    }
+}
+
 static void redraw_fhub_sort_partial() {
     int W = ScreenWidth();
     if (W <= 0 || W > 2000) W = 1264;
@@ -1089,6 +1366,7 @@ static void redraw_fhub_sort_partial() {
 }
 
 static void reload_db_views() {
+    clear_cover_dir_cache();
     long long target_id = (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()))
         ? all_books[selected_book_idx].id : -1;
     load_data();
@@ -1119,7 +1397,7 @@ static void refresh_if_db_changed() {
 
 static void resume_refresh_once() {
     if (!g_app_visible) return;
-    if (g_sync_state == 0 && !show_coll_popup && !show_filter_menu &&
+    if (g_sync_state == 0 && g_update_state == 0 && !show_coll_popup && !show_filter_menu &&
         g_list_kind == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0 &&
         check_db_changed()) {
         ShowHourglass();
@@ -1213,6 +1491,13 @@ static int main_handler(int type, int par1, int par2) {
             if (g_sync_state == 1) {
                 g_sync_state = 0;
                 draw_ui();
+            } else if (g_update_state != 0) {
+                if (g_update_state == 2 || (g_update_state == 5 && g_update_phase == 0)) {
+                    set_update_cancelled(1);
+                } else if (g_update_state != 5) {
+                    g_update_state = 0;
+                    draw_ui();
+                }
             } else if (g_list_kind != 0) {
                 g_list_kind = 0;
                 draw_ui();
@@ -1274,8 +1559,8 @@ static int main_handler(int type, int par1, int par2) {
         break;
     case EVT_POINTERUP:
         // Horizontal swipe navigation between Home (0), Overview (1), Streak (2), Calendar (3), Year (4)
-        if (!show_detail_view && !show_filter_menu && g_list_kind == 0 &&
-            g_sync_state == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0) {
+        if (!show_detail_view && !show_filter_menu && !show_coll_popup && g_list_kind == 0 &&
+            g_sync_state == 0 && g_update_state == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0) {
             int end_x = par1;
             int end_y = par2;
             if (end_x == ptr_down_x && ptr_last_x != ptr_down_x) {
@@ -1504,6 +1789,72 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
+        // App Update standalone modal taps
+        if (g_update_state != 0) {
+            if (g_update_state == 1) {
+                if (r_update_row_check.contains(par1, par2)) {
+                    start_update_check();
+                } else if (g_update_available && r_update_row_install.contains(par1, par2)) {
+                    g_update_state = 4; // Show changelog before download
+                    draw_ui();
+                } else if (r_update_btn_right.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
+                    g_update_state = 0;
+                    draw_ui();
+                }
+            } else if (g_update_state == 2) {
+                if (r_update_btn_right.contains(par1, par2)) {
+                    set_update_cancelled(1);
+                }
+            } else if (g_update_state == 3) {
+                if (r_update_btn_left.contains(par1, par2)) {
+                    start_update_check();
+                } else if (r_update_btn_right.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
+                    g_update_state = 0;
+                    draw_ui();
+                }
+            } else if (g_update_state == 4) {
+                if (r_update_btn_left.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
+                    g_update_state = 1;
+                    draw_ui();
+                } else if (r_update_btn_right.contains(par1, par2)) {
+                    start_update_install();
+                }
+            } else if (g_update_state == 5) {
+                if (g_update_phase == 0 && r_update_btn_right.contains(par1, par2)) {
+                    set_update_cancelled(1);
+                }
+            } else if (g_update_state == 6) {
+                if (r_update_btn_left.contains(par1, par2)) {
+                    g_update_state = 0;
+                    draw_ui();
+                } else if (r_update_btn_right.contains(par1, par2)) {
+                    ClearTimer(resume_refresh_once);
+                    ClearTimer(poll_sync_worker);
+                    ClearTimer(poll_update_worker);
+                    free_all_covers();
+                    clear_mini_covers();
+                    clear_icon_btn_cache();
+                    clear_donut_ring_cache();
+                    close_app_fonts();
+                    if (mylib_update_restart_app() != 0) {
+                        load_app_fonts();
+                        std::snprintf(g_update_error, sizeof(g_update_error), "Restart failed. Please reopen MyLib.");
+                        g_update_state = 7;
+                        draw_ui();
+                    }
+                }
+            } else if (g_update_state == 7) {
+                if (r_update_btn_left.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
+                    g_update_state = g_update_available ? 1 : 0;
+                    draw_ui();
+                } else if (r_update_btn_right.contains(par1, par2)) {
+                    if (g_update_last_error_kind == 2 && g_update_available) start_update_install();
+                    else start_update_check();
+                }
+            }
+            ptr_down_ms = 0;
+            break;
+        }
         // Sync & Maintenance options popup taps
         if (g_sync_state == 1) {
             if (r_sync_opts[0].contains(par1, par2)) {
@@ -1519,6 +1870,10 @@ static int main_handler(int type, int par1, int par2) {
                 g_sync_state = 0;
                 draw_ui();
             } else if (r_sync_primary.contains(par1, par2)) {
+                if (g_update_in_progress) {
+                    ptr_down_ms = 0;
+                    return 0;
+                }
                 int flags = 0;
                 if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
                 if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
@@ -1530,7 +1885,7 @@ static int main_handler(int type, int par1, int par2) {
                         return 0;
                     }
                     g_sync_state = 0;
-                    g_sync_cancelled = 0;
+                    set_sync_cancelled(0);
                     g_sync_in_progress = true;
                     draw_ui();
                     bs_db_fix_set_cancel_flag(&g_sync_cancelled);
@@ -1539,6 +1894,8 @@ static int main_handler(int type, int par1, int par2) {
                         g_sync_worker.flags = flags;
                         g_sync_worker.pct = 5;
                         g_sync_worker.step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
+                        g_sync_worker.last_drawn_step.clear();
+                        g_sync_worker.last_drawn_pct = -1;
                         g_sync_worker.done = false;
                         g_sync_worker.rc = -1;
                         g_sync_worker.res = bs_db_fix_result{};
@@ -1757,29 +2114,18 @@ static int main_handler(int type, int par1, int par2) {
             refresh_if_db_changed();
             draw_ui();
         } else if (r_books_badge.contains(par1, par2)) {
-            g_sync_state = 1;
-            draw_ui();
+            if (!g_update_in_progress) {
+                g_sync_state = 1;
+                draw_ui();
+            }
+        } else if (r_update_btn.contains(par1, par2)) {
+            if (!g_sync_in_progress) {
+                g_update_state = 1;
+                draw_ui();
+            }
         } else if (r_cat_label_btn.contains(par1, par2)) {
             show_filter_menu = true;
             draw_ui();
-        } else if (r_cat_prev.contains(par1, par2)) {
-            if (!categories.empty()) {
-                cat_index = (cat_index - 1 + static_cast<int>(categories.size())) % static_cast<int>(categories.size());
-                g_active_cat_key = categories[cat_index];
-                g_active_cat_label = (cat_index < static_cast<int>(g_cat_main.size())) ? g_cat_main[cat_index].label : categories[cat_index];
-                gallery_page = 0;
-                update_category_books();
-                draw_ui();
-            }
-        } else if (r_cat_next.contains(par1, par2)) {
-            if (!categories.empty()) {
-                cat_index = (cat_index + 1) % static_cast<int>(categories.size());
-                g_active_cat_key = categories[cat_index];
-                g_active_cat_label = (cat_index < static_cast<int>(g_cat_main.size())) ? g_cat_main[cat_index].label : categories[cat_index];
-                gallery_page = 0;
-                update_category_books();
-                draw_ui();
-            }
         } else if (r_quote_box.contains(par1, par2)) {
             g_quote_idx = (g_quote_idx + 1) % kNumQuotes;
             redraw_home_quote_partial();
@@ -1815,7 +2161,25 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_HIDE:
         g_app_visible = false;
         ClearTimer(resume_refresh_once);
+        ClearTimer(poll_sync_worker);
+        ClearTimer(poll_update_worker);
+        if (g_sync_worker.thread_started) {
+            set_sync_cancelled(1);
+            pthread_join(g_sync_worker.thread, nullptr);
+            g_sync_worker.thread_started = false;
+            CloseProgressbar();
+            bs_db_fix_set_cancel_flag(nullptr);
+            g_sync_in_progress = false;
+        }
+        if (g_update_worker.thread_started) {
+            set_update_cancelled(1);
+            pthread_join(g_update_worker.thread, nullptr);
+            g_update_worker.thread_started = false;
+            g_update_in_progress = false;
+            g_update_job_kind = 0;
+        }
         free_all_covers();
+        clear_cover_dir_cache();
         clear_mini_covers();
         CloseApp();
         break;
@@ -1823,14 +2187,23 @@ static int main_handler(int type, int par1, int par2) {
         g_app_visible = false;
         ClearTimer(resume_refresh_once);
         ClearTimer(poll_sync_worker);
+        ClearTimer(poll_update_worker);
         if (g_sync_worker.thread_started) {
-            g_sync_cancelled = 1;
+            set_sync_cancelled(1);
             pthread_join(g_sync_worker.thread, nullptr);
             g_sync_worker.thread_started = false;
             bs_db_fix_set_cancel_flag(nullptr);
             g_sync_in_progress = false;
         }
+        if (g_update_worker.thread_started) {
+            set_update_cancelled(1);
+            pthread_join(g_update_worker.thread, nullptr);
+            g_update_worker.thread_started = false;
+            g_update_in_progress = false;
+            g_update_job_kind = 0;
+        }
         free_all_covers();
+        clear_cover_dir_cache();
         clear_mini_covers();
         clear_icon_btn_cache();
         clear_donut_ring_cache();
@@ -1847,6 +2220,7 @@ int main(int argc, char **argv) {
     ensure_mylib_registered();
     ensure_tracker_autostart();
     bs_ensure_first_finished(MYLIB_EXPLORER_DB);
+    load_cached_update_on_startup();
     InkViewMain(main_handler);
     return 0;
 }

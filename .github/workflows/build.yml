@@ -2,6 +2,20 @@ name: Build MyLib
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Buat GitHub Release baru"
+        required: false
+        type: boolean
+        default: false
+      version:
+        description: "Version number (format vx.x.x). Kosongkan untuk auto-increment"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -10,6 +24,77 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine version & changelog
+        id: meta
+        env:
+          INPUT_RELEASE: ${{ inputs.release }}
+          INPUT_VERSION: ${{ inputs.version }}
+          BUILD_NUM: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          BASE_TAG="${LATEST_TAG:-v0.0.0}"
+          GIT_SHA=$(git rev-parse --short HEAD)
+          BUILD_DATE=$(date -u +%Y-%m-%d)
+
+          if [ "$INPUT_RELEASE" = "true" ]; then
+            RAW_VER=$(echo "$INPUT_VERSION" | xargs)
+            if [ -z "$RAW_VER" ]; then
+              # Auto-increment patch version (vx.x.x -> vx.x.(x+1))
+              CLEAN="${BASE_TAG#v}"
+              MAJOR=$(echo "$CLEAN" | cut -d. -f1)
+              MINOR=$(echo "$CLEAN" | cut -d. -f2)
+              PATCH=$(echo "$CLEAN" | cut -d. -f3)
+              VERSION="v${MAJOR}.${MINOR}.$((PATCH + 1))"
+            else
+              # Pastikan diawali huruf 'v'
+              case "$RAW_VER" in
+                v*) VERSION="$RAW_VER" ;;
+                *)  VERSION="v$RAW_VER" ;;
+              esac
+              if ! echo "$VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+                echo "::error::Format version tidak valid: '$RAW_VER'. Gunakan format vx.x.x (contoh: v1.0.0)"
+                exit 1
+              fi
+            fi
+
+            if git rev-parse -q --verify "refs/tags/${VERSION}" >/dev/null; then
+              echo "::error::Tag ${VERSION} sudah ada. Kosongkan version untuk auto-increment atau gunakan nomor baru."
+              exit 1
+            fi
+          else
+            VERSION="${BASE_TAG}-${GIT_SHA}"
+          fi
+
+          # Ambil What's New dari commit sejak tag rilis terakhir (maks 5 commit)
+          if [ -n "$LATEST_TAG" ]; then
+            RANGE="${LATEST_TAG}..HEAD"
+          else
+            RANGE="HEAD"
+          fi
+          git log --no-merges -n 5 --pretty=format:"%s" $RANGE > /tmp/changelog.txt || true
+          if [ ! -s /tmp/changelog.txt ]; then
+            git log --no-merges -n 5 --pretty=format:"%s" > /tmp/changelog.txt
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prev_tag=${LATEST_TAG}" >> "$GITHUB_OUTPUT"
+          echo "sha=${GIT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+
+          echo "=== Build Metadata ==="
+          echo "Release  : ${INPUT_RELEASE}"
+          echo "Prev Tag : ${LATEST_TAG:-<none>}"
+          echo "Version  : ${VERSION}"
+          echo "Build #  : ${BUILD_NUM} (${GIT_SHA})"
+          echo "Changelog:"
+          cat /tmp/changelog.txt
 
       - name: Install ARMv7 cross-compiler & dependencies
         run: |
@@ -37,13 +122,69 @@ jobs:
           ! head -n 5 /tmp/stb/stb_image_write.h | grep -q '<?xml'
 
       - name: Build MyLib.app
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUM: ${{ steps.meta.outputs.build }}
+          GIT_SHA: ${{ steps.meta.outputs.sha }}
         run: |
           SDK_SYSROOT="/tmp/pb-sdk/sdk/SDK-B288/usr/arm-obreey-linux-gnueabi/sysroot"
           SDK_LOCAL="$SDK_SYSROOT/usr/local"
           mkdir -p /tmp/pb-libs
           cp -a "$SDK_SYSROOT/usr/lib"/libsqlite3.so* /tmp/pb-libs/
-          make all SDK_SYSROOT="$SDK_SYSROOT" SDK_LOCAL="$SDK_LOCAL" PB_LIBS=/tmp/pb-libs STB_DIR=/tmp/stb
+          make all \
+            SDK_SYSROOT="$SDK_SYSROOT" \
+            SDK_LOCAL="$SDK_LOCAL" \
+            PB_LIBS=/tmp/pb-libs \
+            STB_DIR=/tmp/stb \
+            APP_VERSION="$APP_VERSION" \
+            BUILD_NUM="$BUILD_NUM" \
+            GIT_SHA="$GIT_SHA"
           rm -f db_fixer_online.o mylib_tracker.o
+
+      - name: Generate version.json & release notes
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUM: ${{ steps.meta.outputs.build }}
+          GIT_SHA: ${{ steps.meta.outputs.sha }}
+          BUILD_DATE: ${{ steps.meta.outputs.date }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+
+          app_path = pathlib.Path("MyLib.app")
+          data = app_path.read_bytes()
+          sha256 = hashlib.sha256(data).hexdigest()
+          size = len(data)
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+
+          lines = []
+          cl_path = pathlib.Path("/tmp/changelog.txt")
+          if cl_path.exists():
+              lines = [l.strip() for l in cl_path.read_text(encoding="utf-8").splitlines() if l.strip()][:5]
+
+          manifest = {
+              "version": version,
+              "build": int(os.environ["BUILD_NUM"]),
+              "sha": os.environ["GIT_SHA"],
+              "date": os.environ["BUILD_DATE"],
+              "size": size,
+              "sha256": sha256,
+              "download_url": f"https://github.com/{repo}/releases/download/{version}/MyLib.app",
+              "changelog": lines,
+          }
+          pathlib.Path("version.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+          notes = [f"## MyLib {version}", "", "### What's New"]
+          if lines:
+              notes.extend(f"- {l}" for l in lines)
+          else:
+              notes.append("- Maintenance build")
+          notes.extend(["", f"- **SHA-256**: `{sha256}`", f"- **Size**: {size} bytes"])
+          pathlib.Path("/tmp/release_notes.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
+          PY
+          cat version.json
 
       - name: Upload MyLib artifact
         uses: actions/upload-artifact@v4
@@ -51,6 +192,22 @@ jobs:
           name: MyLib-PocketBook
           path: |
             MyLib.app
+            version.json
+            icons/mylib.bmp
+            icons/mylib_f.bmp
+            config/pbdbfixer.example.json
+
+      - name: Create GitHub Release
+        if: ${{ inputs.release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.version }}
+          name: MyLib ${{ steps.meta.outputs.version }}
+          body_path: /tmp/release_notes.md
+          make_latest: true
+          files: |
+            MyLib.app
+            version.json
             icons/mylib.bmp
             icons/mylib_f.bmp
             config/pbdbfixer.example.json

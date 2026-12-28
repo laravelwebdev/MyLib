@@ -8,8 +8,16 @@
 #include <dirent.h>
 #include <string>
 #include <sys/stat.h>
+#include <unordered_map>
+#include <vector>
 #include "config.h"
 #include "inkview_api.h"
+
+static std::unordered_map<std::string, std::vector<std::string>> g_cover_dir_index;
+
+static inline void clear_cover_dir_cache() {
+    g_cover_dir_index.clear();
+}
 
 static inline bool try_dir_prefix(const char *dir, const std::string &key, char *out, size_t out_sz) {
     if (key.empty()) return false;
@@ -19,19 +27,28 @@ static inline bool try_dir_prefix(const char *dir, const std::string &key, char 
         std::snprintf(out, out_sz, "%s/%s%s", dir, key.c_str(), ext);
         if (stat(out, &st) == 0) return true;
     }
-    DIR *dp = opendir(dir);
-    if (!dp) return false;
-    struct dirent *ent = nullptr;
-    std::string pref = key + "_";
-    while ((ent = readdir(dp)) != nullptr) {
-        std::string name(ent->d_name);
-        if (name == key || name.rfind(pref, 0) == 0 || name.rfind(key + ".", 0) == 0) {
-            std::snprintf(out, out_sz, "%s/%s", dir, name.c_str());
+    auto it = g_cover_dir_index.find(dir);
+    if (it == g_cover_dir_index.end()) {
+        std::vector<std::string> names;
+        DIR *dp = opendir(dir);
+        if (dp) {
+            struct dirent *ent = nullptr;
+            while ((ent = readdir(dp)) != nullptr) {
+                if (ent->d_name[0] == '.') continue;
+                names.emplace_back(ent->d_name);
+            }
             closedir(dp);
+        }
+        it = g_cover_dir_index.emplace(dir, std::move(names)).first;
+    }
+    std::string pref = key + "_";
+    std::string dot_pref = key + ".";
+    for (const std::string &name : it->second) {
+        if (name == key || name.rfind(pref, 0) == 0 || name.rfind(dot_pref, 0) == 0) {
+            std::snprintf(out, out_sz, "%s/%s", dir, name.c_str());
             return true;
         }
     }
-    closedir(dp);
     return false;
 }
 

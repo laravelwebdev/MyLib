@@ -385,6 +385,8 @@ static void refresh_current(tracker *t)
         if (sqlite3_step(st) == SQLITE_ROW) {
             const int64_t position_ts = sqlite3_column_int64(st, 0);
             const int cpage = sqlite3_column_int(st, 1);
+            if (position_ts > t->cur_pos_ts)
+                t->cur_pos_ts = position_ts;
             int delta = cpage > t->cur_pages_last
                 ? cpage - t->cur_pages_last
                 : t->cur_pages_last - cpage;
@@ -497,11 +499,11 @@ static int tracker_observe(tracker *t, const pb_state *s, int64_t present)
     if (!s || s->bookid <= 0)
         return 0;
 
-    upsert_book(t, s);
-
     const int fresh = (s->bookid != t->cur_book || s->opentime != t->cur_open);
     if (!fresh && s->position_ts <= t->cur_pos_ts)
         return 0;
+
+    upsert_book(t, s);
 
     if (fresh) {
         tracker_flush(t, present, s->opentime - 1);
@@ -634,27 +636,27 @@ static int inotify_has_explorer_db(const char *buf, ssize_t len)
     return 0;
 }
 
-static void wait_for_library_change(int wfd)
+static int wait_for_library_change(int wfd)
 {
     if (wfd < 0) {
         const time_t due = time(NULL) + POLL_SECONDS;
         while (running && time(NULL) < due) {
-            const struct timespec slice = {0, 200 * 1000 * 1000};
+            const struct timespec slice = {1, 0};
             nanosleep(&slice, NULL);
         }
-        return;
+        return -1;
     }
     const time_t deadline = time(NULL) + POLL_SECONDS;
     while (running) {
         time_t now = time(NULL);
         if (now >= deadline)
-            return;
+            return 0;
         fd_set r;
         FD_ZERO(&r);
         FD_SET(wfd, &r);
         struct timeval tv = {deadline - now, 0};
         if (select(wfd + 1, &r, NULL, NULL, &tv) <= 0)
-            return;
+            return 0;
         char buf[4096];
         int relevant = 0;
         ssize_t n;
@@ -667,9 +669,10 @@ static void wait_for_library_change(int wfd)
             nanosleep(&settle, NULL);
             while (read(wfd, buf, sizeof(buf)) > 0)
                 ;
-            return;
+            return 1;
         }
     }
+    return 0;
 }
 
 int mylib_tracker_run(void)
@@ -701,9 +704,10 @@ int mylib_tracker_run(void)
     const int wfd = watch_library(t.explorer_path);
     time_t last_loop = 0;
     int64_t present = 0;
+    int db_changed = 1;
     while (running) {
         struct stat cur_st;
-        if (stat(STATS_DB, &cur_st) != 0 || cur_st.st_ino != stats_ino || cur_st.st_dev != stats_dev) {
+        if (!t.stats || stat(STATS_DB, &cur_st) != 0 || cur_st.st_ino != stats_ino || cur_st.st_dev != stats_dev) {
             tracker_close(&t);
             t.cur_book = 0;
             t.cur_open = 0;
@@ -721,6 +725,7 @@ int mylib_tracker_run(void)
                 stats_dev = (stats_ino != 0) ? db_st.st_dev : 0;
                 tracker_recover(&t);
             }
+            db_changed = 1;
         }
         pb_state s;
         const time_t loop_now = time(NULL);
@@ -729,9 +734,11 @@ int mylib_tracker_run(void)
             present += gap;
         last_loop = loop_now;
 
-        if (t.stats && tracker_read_state(t.explorer_path, &s) == 0)
+        if (t.stats && (db_changed != 0 || t.cur_book > 0) &&
+            tracker_read_state(t.explorer_path, &s) == 0) {
             tracker_observe(&t, &s, present);
-        wait_for_library_change(wfd);
+        }
+        db_changed = wait_for_library_change(wfd);
     }
     {
         const time_t now = time(NULL);
