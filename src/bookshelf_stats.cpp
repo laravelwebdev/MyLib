@@ -1556,28 +1556,52 @@ static int main_handler(int type, int par1, int par2) {
             } else {
                 OpenBook("/ebrmain/bin/bookshelf.app", "", 0);
             }
-        } else if (par1 == KEY_PREV || par1 == KEY_LEFT) {
-            if (g_list_kind != 0) {
-                if (g_catlist_page > 0) {
+        } else if (par1 == KEY_PREV || par1 == KEY_LEFT || par1 == KEY_NEXT || par1 == KEY_RIGHT) {
+            bool is_next = (par1 == KEY_NEXT || par1 == KEY_RIGHT);
+            if (g_sync_state != 0 || g_update_state != 0 || show_coll_popup) {
+                // Ignore page keys while modal/popup is open
+            } else if (show_detail_view) {
+                if (g_desc_max_scroll > 0) {
+                    int step = is_next ? 3 : -3;
+                    int next = std::max(0, std::min(g_desc_max_scroll, g_desc_scroll_line + step));
+                    if (next != g_desc_scroll_line) {
+                        g_desc_scroll_line = next;
+                        redraw_detail_desc_partial();
+                    }
+                }
+            } else if (g_list_kind != 0) {
+                const auto &list = get_cat_list_by_kind(g_list_kind);
+                int tp = std::max(1, static_cast<int>((list.size() + 11) / 12));
+                if (is_next && g_catlist_page + 1 < tp) {
+                    ++g_catlist_page;
+                    draw_ui();
+                } else if (!is_next && g_catlist_page > 0) {
                     --g_catlist_page;
                     draw_ui();
                 }
-            } else if (g_page == 0 && gallery_page > 0) {
-                --gallery_page;
-                draw_ui();
-            }
-        } else if (par1 == KEY_NEXT || par1 == KEY_RIGHT) {
-            if (g_list_kind != 0) {
-                const auto &list = get_cat_list_by_kind(g_list_kind);
-                int tp = std::max(1, static_cast<int>((list.size() + 11) / 12));
-                if (g_catlist_page + 1 < tp) {
-                    ++g_catlist_page;
-                    draw_ui();
+            } else if (show_filter_menu) {
+                // Ignore page keys on Filter Hub (prevents moving Home grid behind it)
+            } else if (g_cal_popup_day > 0 || g_year_popup_month > 0) {
+                if (g_popup_max_scroll > 0) {
+                    if (is_next && g_popup_scroll < g_popup_max_scroll) {
+                        ++g_popup_scroll;
+                        draw_ui();
+                    } else if (!is_next && g_popup_scroll > 0) {
+                        --g_popup_scroll;
+                        draw_ui();
+                    }
                 }
+            } else if (g_page >= 1 && g_page <= 4) {
+                g_page = is_next ? ((g_page < 4) ? g_page + 1 : 1)
+                                 : ((g_page > 1) ? g_page - 1 : 4);
+                draw_ui();
             } else if (g_page == 0) {
                 int total_pages = std::max(1, (static_cast<int>(cat_book_indices.size()) + 11) / 12);
-                if (gallery_page + 1 < total_pages) {
+                if (is_next && gallery_page + 1 < total_pages) {
                     ++gallery_page;
+                    draw_ui();
+                } else if (!is_next && gallery_page > 0) {
+                    --gallery_page;
                     draw_ui();
                 }
             }
