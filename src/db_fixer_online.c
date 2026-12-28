@@ -549,8 +549,8 @@ static char *upstash_post_cmd(const char *url, const char *token, const char *po
     easy_setopt(curl, OPT_POSTFIELDS, post_body);
     easy_setopt(curl, OPT_WRITEFUNCTION, curl_write_cb);
     easy_setopt(curl, OPT_WRITEDATA, &buf);
-    easy_setopt(curl, OPT_CONNECTTIMEOUT, 15L);
-    easy_setopt(curl, OPT_TIMEOUT, 60L);
+    easy_setopt(curl, OPT_CONNECTTIMEOUT, 25L);
+    easy_setopt(curl, OPT_TIMEOUT, 180L);
     easy_setopt(curl, OPT_SSL_VERIFYPEER, 1L);
     easy_setopt(curl, OPT_SSL_VERIFYHOST, 2L);
     easy_setopt(curl, OPT_NOSIGNAL, 1L);
