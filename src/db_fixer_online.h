@@ -9,6 +9,7 @@ typedef void (*bs_db_fix_progress_cb)(int pct, const char *step);
 
 #define BS_SYNC_FLAG_REDIS    (1 << 0)
 #define BS_SYNC_FLAG_CLEANUP  (1 << 1)
+#define BS_SYNC_FLAG_STATE    (1 << 2)
 #define BS_SYNC_FLAG_COVERS   (1 << 3)
 
 typedef struct {

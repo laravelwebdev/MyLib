@@ -1,7 +1,7 @@
 static void draw_sync_options_modal(int W, int dock_y) {
     int pw = std::min(W - 88, 900);
     int row_h = 88;
-    int ph = 186 + row_h * 3 + 38;
+    int ph = 186 + row_h * 4 + 38;
     int px = (W - pw) / 2;
     int py = (dock_y - ph) / 2;
     r_sync_box = {px, py, pw, ph};
@@ -15,15 +15,16 @@ static void draw_sync_options_modal(int W, int dock_y) {
     DrawTextRect(px + 38, py + 20, pw - 140, 48, "SYNC & MAINTENANCE", ALIGN_LEFT | VALIGN_MIDDLE);
     DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
 
-    const char *opt_labels[3] = {
-        "Sync Metadata (Redis)",
+    const char *opt_labels[4] = {
+        "Sync Positions & Stats",
+        "Sync Book Metadata (Redis)",
         "Cleanup",
         "Download Missing Covers"
     };
-    const char *opt_tags[3] = {"Online", "Local", "Online"};
-    bool opt_vals[3] = {g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_covers};
+    const char *opt_tags[4] = {"Fast", "Online", "Local", "Online"};
+    bool opt_vals[4] = {g_sync_opt_state, g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_covers};
     int ry0 = py + 96;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
         if (opt_vals[i]) FillArea(r_sync_opts[i].x, r_sync_opts[i].y + 1, r_sync_opts[i].w, row_h - 2, BG_SUBTLE);
         DrawLine(r_sync_opts[i].x, r_sync_opts[i].y + row_h, r_sync_opts[i].x + r_sync_opts[i].w, r_sync_opts[i].y + row_h, DIVIDER_LIGHT);
@@ -47,7 +48,7 @@ static void draw_sync_options_modal(int W, int dock_y) {
     SetFont(f_small, BLACK);
     DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    bool any_sel = g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_covers;
+    bool any_sel = g_sync_opt_state || g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_covers;
     FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
     SetFont(f_small, any_sel ? WHITE : DGRAY);
     DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);

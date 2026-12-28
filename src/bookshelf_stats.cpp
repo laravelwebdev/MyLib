@@ -290,10 +290,11 @@ static Rect r_coll_rows[8];
 // Sync & Maintenance options popup state (tap Sync icon button on Home)
 static Rect r_books_badge;
 static int g_sync_state = 0; // 0=closed, 1=options picker
-static bool g_sync_opt_redis = true;
+static bool g_sync_opt_state = true;
+static bool g_sync_opt_redis = false;
 static bool g_sync_opt_cleanup = true;
 static bool g_sync_opt_covers = false;
-static Rect r_sync_box, r_sync_opts[3];
+static Rect r_sync_box, r_sync_opts[4];
 static Rect r_sync_primary, r_sync_cancel;
 static Rect r_update_btn;
 static Rect r_update_box, r_update_row_check, r_update_row_install;
@@ -1872,12 +1873,15 @@ static int main_handler(int type, int par1, int par2) {
         // Sync & Maintenance options popup taps
         if (g_sync_state == 1) {
             if (r_sync_opts[0].contains(par1, par2)) {
-                g_sync_opt_redis = !g_sync_opt_redis;
+                g_sync_opt_state = !g_sync_opt_state;
                 redraw_sync_modal_partial();
             } else if (r_sync_opts[1].contains(par1, par2)) {
-                g_sync_opt_cleanup = !g_sync_opt_cleanup;
+                g_sync_opt_redis = !g_sync_opt_redis;
                 redraw_sync_modal_partial();
             } else if (r_sync_opts[2].contains(par1, par2)) {
+                g_sync_opt_cleanup = !g_sync_opt_cleanup;
+                redraw_sync_modal_partial();
+            } else if (r_sync_opts[3].contains(par1, par2)) {
                 g_sync_opt_covers = !g_sync_opt_covers;
                 redraw_sync_modal_partial();
             } else if (r_sync_cancel.contains(par1, par2)) {
@@ -1889,11 +1893,12 @@ static int main_handler(int type, int par1, int par2) {
                     return 0;
                 }
                 int flags = 0;
+                if (g_sync_opt_state) flags |= BS_SYNC_FLAG_STATE;
                 if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
                 if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
                 if (g_sync_opt_covers) flags |= BS_SYNC_FLAG_COVERS;
                 if (flags != 0) {
-                    bool needs_net = (flags & (BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_COVERS)) != 0;
+                    bool needs_net = (flags & (BS_SYNC_FLAG_STATE | BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_COVERS)) != 0;
                     if (needs_net && !require_network()) {
                         ptr_down_ms = 0;
                         return 0;
@@ -1907,7 +1912,7 @@ static int main_handler(int type, int par1, int par2) {
                         std::lock_guard<std::mutex> lk(g_sync_worker.mu);
                         g_sync_worker.flags = flags;
                         g_sync_worker.pct = 5;
-                        g_sync_worker.step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
+                        g_sync_worker.step = needs_net ? "Starting online sync..." : "Starting local maintenance...";
                         g_sync_worker.last_drawn_step.clear();
                         g_sync_worker.last_drawn_pct = -1;
                         g_sync_worker.last_drawn_ms = 0;
@@ -1918,7 +1923,7 @@ static int main_handler(int type, int par1, int par2) {
                     OpenProgressbar(
                         ICON_INFORMATION,
                         "SYNC & MAINTENANCE",
-                        g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...",
+                        needs_net ? "Starting online sync..." : "Starting local maintenance...",
                         5, on_sync_cancel_btn);
 
                     if (pthread_create(&g_sync_worker.thread, nullptr, sync_worker_thread_fn, nullptr) == 0) {
