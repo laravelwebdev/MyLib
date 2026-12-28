@@ -1452,6 +1452,14 @@ static void resume_refresh_once() {
     }
 }
 
+static void enable_native_screen_inversion() {
+    typedef void (*set_cap_fn)(int);
+    void *lib = dlopen("libinkview.so", RTLD_LAZY);
+    if (!lib) return;
+    set_cap_fn set_cap = reinterpret_cast<set_cap_fn>(dlsym(lib, "IvSetAppCapability"));
+    if (set_cap) set_cap(1); // APP_CAPABILITY_SUPPORT_SCREEN_INVERSION
+}
+
 static void sync_system_theme(bool force = false) {
     typedef int (*inv_get_fn)(void);
     typedef void (*panel_inv_fn)(int);
@@ -1462,7 +1470,10 @@ static void sync_system_theme(bool force = false) {
         s_probed = true;
         void *lib = dlopen("libinkview.so", RTLD_LAZY);
         if (lib) {
-            s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "hw_is_screen_mode_inverted"));
+            s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "IvGetScreenModeInversion"));
+            if (!s_is_inverted) {
+                s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "hw_is_screen_mode_inverted"));
+            }
             s_set_panel_inv = reinterpret_cast<panel_inv_fn>(dlsym(lib, "SetPanelInvert"));
         }
     }
@@ -1484,6 +1495,7 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_INIT: {
         std::remove("/mnt/ext1/applications/bookshelf_cover_debug.log");
         dbg_log("EVT_INIT start");
+        enable_native_screen_inversion();
         SetPanelType(1);
         SetPanelSeparatorEnabled(0);
         sync_system_theme(true);
