@@ -142,7 +142,7 @@ static int tracker_init(tracker *t, const char *stats_path, const char *explorer
         tracker_close(t);
         return -1;
     }
-    sqlite3_busy_timeout(t->stats, 2000);
+    sqlite3_busy_timeout(t->stats, 5000);
     if (exec1(t->stats, "BEGIN IMMEDIATE") != 0
         || exec1(t->stats, SCHEMA) != 0
         || exec1(t->stats, "COMMIT") != 0) {
@@ -161,7 +161,7 @@ static sqlite3 *open_explorer(const char *path)
             sqlite3_close(db);
         return NULL;
     }
-    sqlite3_busy_timeout(db, 1000);
+    sqlite3_busy_timeout(db, 3000);
     return db;
 }
 
@@ -302,7 +302,12 @@ static int upsert_book(tracker *t, const pb_state *s)
             "  cpage = excluded.cpage,"
             "  npage = CASE WHEN excluded.npage > 0 THEN excluded.npage ELSE books.npage END,"
             "  completed = excluded.completed,"
-            "  completed_ts = CASE WHEN excluded.completed = 0 THEN 0 WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END,"
+            "  completed_ts = CASE"
+            "    WHEN excluded.completed = 0 THEN 0"
+            "    WHEN books.completed = 1 AND books.completed_ts > 0 AND excluded.completed_ts > 0"
+            "      THEN MIN(books.completed_ts, excluded.completed_ts)"
+            "    WHEN excluded.completed_ts > 0 THEN excluded.completed_ts"
+            "    ELSE books.completed_ts END,"
             "  last_seen = MAX(IFNULL(books.last_seen, 0), excluded.last_seen)"
             " WHERE (length(excluded.title) > 0 AND books.title IS NOT excluded.title)"
             "    OR (length(excluded.author) > 0 AND books.author IS NOT excluded.author)"
@@ -310,7 +315,13 @@ static int upsert_book(tracker *t, const pb_state *s)
             "    OR books.cpage IS NOT excluded.cpage"
             "    OR (excluded.npage > 0 AND books.npage IS NOT excluded.npage)"
             "    OR books.completed IS NOT excluded.completed"
-            "    OR books.completed_ts IS NOT (CASE WHEN excluded.completed = 0 THEN 0 WHEN excluded.completed_ts > 0 THEN excluded.completed_ts ELSE books.completed_ts END)"
+            "    OR books.completed_ts IS NOT ("
+            "      CASE"
+            "        WHEN excluded.completed = 0 THEN 0"
+            "        WHEN books.completed = 1 AND books.completed_ts > 0 AND excluded.completed_ts > 0"
+            "          THEN MIN(books.completed_ts, excluded.completed_ts)"
+            "        WHEN excluded.completed_ts > 0 THEN excluded.completed_ts"
+            "        ELSE books.completed_ts END)"
             "    OR IFNULL(books.last_seen, 0) < excluded.last_seen";
         if (sqlite3_prepare_v2(t->stats, sql, -1, &t->st_upsert_book, NULL) != SQLITE_OK) {
             t->st_upsert_book = NULL;

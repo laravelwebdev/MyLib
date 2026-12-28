@@ -291,7 +291,7 @@ static Rect r_coll_rows[8];
 static Rect r_books_badge;
 static int g_sync_state = 0; // 0=closed, 1=options picker
 static bool g_sync_opt_state = true;
-static bool g_sync_opt_redis = false;
+static bool g_sync_opt_books = false;
 static bool g_sync_opt_cleanup = true;
 static bool g_sync_opt_covers = false;
 static Rect r_sync_box, r_sync_opts[4];
@@ -883,6 +883,10 @@ static bool download_book_with_native_progress(BookItem &bk, const char *target_
     if (!require_network()) return false;
     out_path = safe_local_book_path(bk);
     OpenProgressbar(ICON_INFORMATION, title, init_msg, 0, nullptr);
+    if (!g_sync_in_progress) {
+        set_sync_cancelled(0);
+        bs_db_fix_set_cancel_flag(nullptr);
+    }
     int rc = bs_download_book_from_gdrive(
         MYLIB_CONFIG_PATH,
         target_hash,
@@ -1001,14 +1005,14 @@ static void run_cover_download_action() {
         return;
     }
 
-    OpenProgressbar(ICON_INFORMATION, "DOWNLOAD COVER", "Downloading cover from Redis...", 30, nullptr);
+    OpenProgressbar(ICON_INFORMATION, "DOWNLOAD COVER", "Downloading cover...", 30, nullptr);
     char out_p[384];
     // On PocketBook Era, cover_chache/hashed always uses prefix 1 even for cloud-synced books
     std::snprintf(out_p, sizeof(out_p),
                   "/mnt/ext1/system/cover_chache/hashed/1%s.png",
                   bk.fast_hash.c_str());
     char msg[128] = "";
-    int rc = bs_download_cover_from_redis(
+    int rc = bs_download_cover_from_cloud(
         MYLIB_CONFIG_PATH,
         bk.fast_hash.c_str(),
         bk.title.c_str(),
@@ -1876,7 +1880,7 @@ static int main_handler(int type, int par1, int par2) {
                 g_sync_opt_state = !g_sync_opt_state;
                 redraw_sync_modal_partial();
             } else if (r_sync_opts[1].contains(par1, par2)) {
-                g_sync_opt_redis = !g_sync_opt_redis;
+                g_sync_opt_books = !g_sync_opt_books;
                 redraw_sync_modal_partial();
             } else if (r_sync_opts[2].contains(par1, par2)) {
                 g_sync_opt_cleanup = !g_sync_opt_cleanup;
@@ -1894,11 +1898,11 @@ static int main_handler(int type, int par1, int par2) {
                 }
                 int flags = 0;
                 if (g_sync_opt_state) flags |= BS_SYNC_FLAG_STATE;
-                if (g_sync_opt_redis) flags |= BS_SYNC_FLAG_REDIS;
+                if (g_sync_opt_books) flags |= BS_SYNC_FLAG_BOOKS;
                 if (g_sync_opt_cleanup) flags |= BS_SYNC_FLAG_CLEANUP;
                 if (g_sync_opt_covers) flags |= BS_SYNC_FLAG_COVERS;
                 if (flags != 0) {
-                    bool needs_net = (flags & (BS_SYNC_FLAG_STATE | BS_SYNC_FLAG_REDIS | BS_SYNC_FLAG_COVERS)) != 0;
+                    bool needs_net = (flags & (BS_SYNC_FLAG_STATE | BS_SYNC_FLAG_BOOKS | BS_SYNC_FLAG_COVERS)) != 0;
                     if (needs_net && !require_network()) {
                         ptr_down_ms = 0;
                         return 0;

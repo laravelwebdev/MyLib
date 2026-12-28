@@ -17,12 +17,12 @@ static void draw_sync_options_modal(int W, int dock_y) {
 
     const char *opt_labels[4] = {
         "Sync Positions & Stats",
-        "Sync Book Metadata (Redis)",
+        "Sync Book Metadata",
         "Cleanup",
         "Download Missing Covers"
     };
     const char *opt_tags[4] = {"Fast", "Online", "Local", "Online"};
-    bool opt_vals[4] = {g_sync_opt_state, g_sync_opt_redis, g_sync_opt_cleanup, g_sync_opt_covers};
+    bool opt_vals[4] = {g_sync_opt_state, g_sync_opt_books, g_sync_opt_cleanup, g_sync_opt_covers};
     int ry0 = py + 96;
     for (int i = 0; i < 4; ++i) {
         r_sync_opts[i] = {px + 38, ry0 + i * row_h, pw - 76, row_h};
@@ -48,7 +48,7 @@ static void draw_sync_options_modal(int W, int dock_y) {
     SetFont(f_small, BLACK);
     DrawTextRect(r_sync_cancel.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
 
-    bool any_sel = g_sync_opt_state || g_sync_opt_redis || g_sync_opt_cleanup || g_sync_opt_covers;
+    bool any_sel = g_sync_opt_state || g_sync_opt_books || g_sync_opt_cleanup || g_sync_opt_covers;
     FillArea(r_sync_primary.x, by, bw, bh, any_sel ? BLACK : LGRAY);
     SetFont(f_small, any_sel ? WHITE : DGRAY);
     DrawTextRect(r_sync_primary.x, by, bw, bh, "Sync", ALIGN_CENTER | VALIGN_MIDDLE);
