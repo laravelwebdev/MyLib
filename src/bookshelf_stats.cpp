@@ -1516,7 +1516,9 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_FOREGROUND:
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
-        refresh_if_db_changed();
+        if (g_sync_state == 0 && g_update_state == 0 && !g_update_in_progress) {
+            refresh_if_db_changed();
+        }
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
         dbg_log("EVT_SHOW/EVT_FOREGROUND draw_ui done");
@@ -1526,7 +1528,9 @@ static int main_handler(int type, int par1, int par2) {
         ClearTimer(resume_refresh_once);
         break;
     case EVT_REPAINT:
-        refresh_if_db_changed();
+        if (g_sync_state == 0 && g_update_state == 0 && !g_update_in_progress) {
+            refresh_if_db_changed();
+        }
         draw_ui();
         break;
     case EVT_KEYPRESS:

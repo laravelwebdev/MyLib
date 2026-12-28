@@ -1519,34 +1519,43 @@ static int sync_readstat_with_redis(const char *url, const char *token,
         s_ok = merge_redis_json_into_readstat(sdb, s_resp, merge_sessions_sql);
         b_ok = merge_redis_json_into_readstat(sdb, b_resp, merge_books_sql);
 
-        /* Fold any retired old_hash rows from remote into their replacement new_hash and prune old_hash */
-        sqlite3_exec(sdb,
-            "INSERT INTO books(fast_hash, title, author, cover, cpage, npage, completed, completed_ts, last_seen)"
-            " SELECT r.new_hash, b.title, b.author, '1' || r.new_hash, b.cpage, b.npage, b.completed, b.completed_ts, b.last_seen"
-            " FROM books b JOIN retired_hashes r ON lower(b.fast_hash) = lower(r.old_hash)"
-            " WHERE 1=1"
-            " ON CONFLICT(fast_hash) DO UPDATE SET"
-            "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END,"
-            "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)),"
-            "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)),"
-            "  completed_ts = CASE"
-            "    WHEN IFNULL(books.completed_ts,0) > 0 AND IFNULL(excluded.completed_ts,0) > 0"
-            "      THEN MIN(books.completed_ts, excluded.completed_ts)"
-            "    ELSE MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)) END,"
-            "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));"
-            "DELETE FROM books WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);"
-            "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered)"
-            " SELECT r.new_hash, s.start_time, s.end_time, s.active_seconds, s.pages_start, s.pages_end, s.recovered"
-            " FROM sessions s JOIN retired_hashes r ON lower(s.fast_hash) = lower(r.old_hash)"
-            " WHERE 1=1"
-            " ON CONFLICT(fast_hash, start_time) DO UPDATE SET"
-            "  end_time = MAX(sessions.end_time, excluded.end_time),"
-            "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds),"
-            "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start),"
-            "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END,"
-            "  recovered = MIN(sessions.recovered, excluded.recovered);"
-            "DELETE FROM sessions WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);",
-            NULL, NULL, NULL);
+        /* Fold any retired old_hash rows from remote into their replacement new_hash.
+           Delete old_hash rows only if the preceding INSERT/merge succeeds. */
+        if (sqlite3_exec(sdb,
+                "INSERT INTO books(fast_hash, title, author, cover, cpage, npage, completed, completed_ts, last_seen)"
+                " SELECT r.new_hash, b.title, b.author, '1' || r.new_hash, b.cpage, b.npage, b.completed, b.completed_ts, b.last_seen"
+                " FROM books b JOIN retired_hashes r ON lower(b.fast_hash) = lower(r.old_hash)"
+                " WHERE 1=1"
+                " ON CONFLICT(fast_hash) DO UPDATE SET"
+                "  cpage = CASE WHEN IFNULL(excluded.last_seen,0) >= IFNULL(books.last_seen,0) THEN excluded.cpage ELSE books.cpage END,"
+                "  npage = MAX(IFNULL(books.npage,0), IFNULL(excluded.npage,0)),"
+                "  completed = MAX(IFNULL(books.completed,0), IFNULL(excluded.completed,0)),"
+                "  completed_ts = CASE"
+                "    WHEN IFNULL(books.completed_ts,0) > 0 AND IFNULL(excluded.completed_ts,0) > 0"
+                "      THEN MIN(books.completed_ts, excluded.completed_ts)"
+                "    ELSE MAX(IFNULL(books.completed_ts,0), IFNULL(excluded.completed_ts,0)) END,"
+                "  last_seen = MAX(IFNULL(books.last_seen,0), IFNULL(excluded.last_seen,0));",
+                NULL, NULL, NULL) == SQLITE_OK) {
+            sqlite3_exec(sdb,
+                "DELETE FROM books WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);",
+                NULL, NULL, NULL);
+        }
+        if (sqlite3_exec(sdb,
+                "INSERT INTO sessions(fast_hash, start_time, end_time, active_seconds, pages_start, pages_end, recovered)"
+                " SELECT r.new_hash, s.start_time, s.end_time, s.active_seconds, s.pages_start, s.pages_end, s.recovered"
+                " FROM sessions s JOIN retired_hashes r ON lower(s.fast_hash) = lower(r.old_hash)"
+                " WHERE 1=1"
+                " ON CONFLICT(fast_hash, start_time) DO UPDATE SET"
+                "  end_time = MAX(sessions.end_time, excluded.end_time),"
+                "  active_seconds = MAX(sessions.active_seconds, excluded.active_seconds),"
+                "  pages_start = COALESCE(sessions.pages_start, excluded.pages_start),"
+                "  pages_end = CASE WHEN excluded.end_time >= sessions.end_time THEN excluded.pages_end ELSE sessions.pages_end END,"
+                "  recovered = MIN(sessions.recovered, excluded.recovered);",
+                NULL, NULL, NULL) == SQLITE_OK) {
+            sqlite3_exec(sdb,
+                "DELETE FROM sessions WHERE lower(fast_hash) IN (SELECT lower(old_hash) FROM retired_hashes);",
+                NULL, NULL, NULL);
+        }
 
         /* Build push snapshots inside the same write transaction to prevent daemon interleaving. */
         if (s_ok) {
