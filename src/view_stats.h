@@ -68,6 +68,7 @@ static void draw_books_popup(int W, int dock_y, const char *title,
         ibitmap *bmp = get_mini_cover_ref(ref, cw, ch);
         if (bmp) {
             DrawBitmap(bx, by, bmp);
+            invert_bitmap_if_dark(bx, by, bmp->width, bmp->height);
             DrawRect(bx, by, cw, ch, LGRAY);
         } else {
             FillArea(bx, by, cw, ch, BG_COVER);
@@ -323,6 +324,7 @@ static void draw_calendar_page(int W, int dock_y) {
             ibitmap *bmp = get_mini_cover_ref(books[0], cov_w, cov_h);
             if (bmp) {
                 DrawBitmap(cov_x, cov_y, bmp);
+                invert_bitmap_if_dark(cov_x, cov_y, bmp->width, bmp->height);
             } else {
                 draw_missing_mini_cover(cov_x, cov_y, cov_w, cov_h, books[0].title);
             }
@@ -417,6 +419,7 @@ static void draw_year_page(int W, int dock_y) {
             ibitmap *bmp = get_mini_cover_ref(books[i], cov_w, cov_h);
             if (bmp) {
                 DrawBitmap(cx, ry + 5, bmp);
+                invert_bitmap_if_dark(cx, ry + 5, bmp->width, bmp->height);
             } else {
                 draw_missing_mini_cover(cx, ry + 5, cov_w, cov_h, books[i].title);
             }

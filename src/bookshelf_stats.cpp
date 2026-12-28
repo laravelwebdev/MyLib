@@ -515,6 +515,28 @@ static std::string safe_local_book_path(const BookItem &bk) {
     return "/mnt/ext1/Books/" + fname;
 }
 
+static void invert_bitmap_if_dark(int x, int y, int w, int h) {
+    typedef int (*inv_get_fn)(void);
+    typedef void (*inv_area_fn)(int, int, int, int);
+    static bool s_probed = false;
+    static inv_get_fn s_is_inverted = nullptr;
+    static inv_area_fn s_invert_area = nullptr;
+    if (!s_probed) {
+        s_probed = true;
+        void *lib = dlopen("libinkview.so", RTLD_LAZY);
+        if (lib) {
+            s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "IvGetScreenModeInversion"));
+            if (!s_is_inverted) {
+                s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "hw_is_screen_mode_inverted"));
+            }
+            s_invert_area = reinterpret_cast<inv_area_fn>(dlsym(lib, "InvertArea"));
+        }
+    }
+    if (w > 0 && h > 0 && s_is_inverted && s_invert_area && s_is_inverted() != 0) {
+        s_invert_area(x, y, w, h);
+    }
+}
+
 static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
     bool hero = (mode == 1);
     int pct = b.completed ? 100
@@ -536,6 +558,7 @@ static void draw_cover(int x, int y, int w, int h, BookItem &b, int mode) {
             dbg_log(dbuf);
         }
         DrawBitmap(dx, dy, bmp);
+        invert_bitmap_if_dark(dx, dy, bmp->width, bmp->height);
         DrawRect(x, y, w, h, LGRAY);
     } else {
         FillArea(x, y, w, h, BG_COVER);
@@ -1460,32 +1483,6 @@ static void enable_native_screen_inversion() {
     if (set_cap) set_cap(1); // APP_CAPABILITY_SUPPORT_SCREEN_INVERSION
 }
 
-static void sync_system_theme(bool force = false) {
-    typedef int (*inv_get_fn)(void);
-    typedef void (*panel_inv_fn)(int);
-    static bool s_probed = false;
-    static inv_get_fn s_is_inverted = nullptr;
-    static panel_inv_fn s_set_panel_inv = nullptr;
-    if (!s_probed) {
-        s_probed = true;
-        void *lib = dlopen("libinkview.so", RTLD_LAZY);
-        if (lib) {
-            s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "IvGetScreenModeInversion"));
-            if (!s_is_inverted) {
-                s_is_inverted = reinterpret_cast<inv_get_fn>(dlsym(lib, "hw_is_screen_mode_inverted"));
-            }
-            s_set_panel_inv = reinterpret_cast<panel_inv_fn>(dlsym(lib, "SetPanelInvert"));
-        }
-    }
-    bool dark = (s_is_inverted && s_is_inverted() != 0);
-    if (force || dark != g_dark_mode) {
-        apply_theme_colors(dark);
-        clear_icon_btn_cache();
-        clear_donut_ring_cache();
-        if (s_set_panel_inv) s_set_panel_inv(dark ? 1 : 0);
-    }
-}
-
 static int main_handler(int type, int par1, int par2) {
     if (g_sync_in_progress && (type == EVT_POINTERDOWN || type == EVT_POINTERUP ||
                                type == EVT_POINTERMOVE || type == EVT_KEYPRESS)) {
@@ -1498,7 +1495,6 @@ static int main_handler(int type, int par1, int par2) {
         enable_native_screen_inversion();
         SetPanelType(1);
         SetPanelSeparatorEnabled(0);
-        sync_system_theme(true);
         load_app_fonts();
 
         std::srand(static_cast<unsigned int>(std::time(nullptr)) ^ static_cast<unsigned int>(getpid()));
@@ -1527,7 +1523,6 @@ static int main_handler(int type, int par1, int par2) {
     case EVT_FOREGROUND:
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
         g_app_visible = true;
-        sync_system_theme();
         refresh_if_db_changed();
         draw_ui();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
@@ -1538,7 +1533,6 @@ static int main_handler(int type, int par1, int par2) {
         ClearTimer(resume_refresh_once);
         break;
     case EVT_REPAINT:
-        sync_system_theme();
         refresh_if_db_changed();
         draw_ui();
         break;
