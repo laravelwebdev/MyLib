@@ -1149,6 +1149,8 @@ static void on_update_cancel_btn(int /*button*/) {
 
 static void start_update_check();
 static void start_update_install();
+static void poll_update_worker();
+static void resume_refresh_once();
 
 static void show_update_error_dialog(const char *msg, int err_kind) {
     g_update_last_error_kind = err_kind;
