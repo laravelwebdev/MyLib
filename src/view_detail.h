@@ -194,10 +194,10 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
             local_file = (stat(cp.c_str(), &st) == 0);
         }
     }
-    SetFont(f_tiny, MGRAY);
-    DrawTextRect(W - 380, 22, 324, 48,
+    SetFont(f_tiny, DGRAY);
+    DrawTextRect(W - mx - 560, 22, 560, 48,
                  local_file ? "Tap cover to read" : "Tap cover to download",
-                 ALIGN_RIGHT | VALIGN_MIDDLE);
+                 ALIGN_RIGHT | VALIGN_MIDDLE | DOTS);
     DrawLine(mx, 90, W - mx, 90, LGRAY);
 
     // Upper section: Big Hero Cover (left, pure cover without button overlay) + Reading Overview Card (right)

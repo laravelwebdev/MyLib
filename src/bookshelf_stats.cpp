@@ -270,7 +270,7 @@ static bool show_filter_menu = false;
 static int g_sort_mode = 0;    // 0=Last Read, 1=Added, 2=Title A-Z, 3=Author
 static int g_fhub_sort_lbl_y = 0;
 static Rect r_fhub_close, r_fhub_search, r_fhub_search_clear;
-static Rect r_fhub_status[8];
+static Rect r_fhub_status[6];
 static Rect r_fhub_lib[4];
 static Rect r_fhub_sort[4];
 static int g_list_kind = 0;    // 0=closed, 1=Genre, 2=Series, 3=Author, 5=Collections
@@ -2011,17 +2011,17 @@ static int main_handler(int type, int par1, int par2) {
                                  draw_ui();
                              });
             } else {
-                static const char *kKeys[8] = {
-                    "ALL BOOKS", "READING", "COMPLETED", "FINISHED",
-                    "RECENTLY READ", "RECENTLY ADDED", "UNREAD", "FAVORITE"
+                static const char *kKeys[6] = {
+                    "ALL BOOKS", "READING", "COMPLETED",
+                    "FINISHED", "UNREAD", "FAVORITE"
                 };
-                static const char *kLabels[8] = {
-                    "ALL BOOKS", "READING", "COMPLETED", "FINISHED",
-                    "RECENTLY READ", "RECENTLY ADDED", "UNREAD", "FAVORITES"
+                static const char *kLabels[6] = {
+                    "ALL BOOKS", "READING", "COMPLETED",
+                    "FINISHED", "UNREAD", "FAVORITES"
                 };
                 const int lib_kinds[4] = {5, 1, 2, 3};
                 bool hit = false;
-                for (int i = 0; i < 8; ++i) {
+                for (int i = 0; i < 6; ++i) {
                     if (r_fhub_status[i].contains(par1, par2)) {
                         show_filter_menu = false;
                         apply_quick_category(kKeys[i], kLabels[i]);
@@ -2129,12 +2129,16 @@ static int main_handler(int type, int par1, int par2) {
             g_quote_idx = (g_quote_idx + 1) % kNumQuotes;
             redraw_home_quote_partial();
         } else if (r_gal_prev.contains(par1, par2) && gallery_page > 0) {
-            --gallery_page;
+            bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
+            ptr_down_ms = 0;
+            gallery_page = is_long ? 0 : (gallery_page - 1);
             draw_ui();
         } else if (r_gal_next.contains(par1, par2)) {
+            bool is_long = (ptr_down_ms > 0 && (now_ms() - ptr_down_ms) >= 600);
+            ptr_down_ms = 0;
             int total_pages = std::max(1, (static_cast<int>(cat_book_indices.size()) + 11) / 12);
             if (gallery_page + 1 < total_pages) {
-                ++gallery_page;
+                gallery_page = is_long ? (total_pages - 1) : (gallery_page + 1);
                 draw_ui();
             }
         } else {

@@ -141,26 +141,26 @@ static void draw_filter_hub_view(int W, int dock_y) {
         DrawTextRect(mx + 68, sy, cw - 92, sh, "Search title or author...", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     }
 
-    // STATUS — 4x2 KPI cards (solid black when active)
+    // STATUS — 3x2 KPI cards (solid black when active)
     int st_lbl_y = sy + sh + 44;
     SetFont(f_label, MGRAY);
     DrawString(mx, st_lbl_y, "STATUS");
 
-    static const char *kKeys[8] = {
-        "ALL BOOKS", "READING", "COMPLETED", "FINISHED",
-        "RECENTLY READ", "RECENTLY ADDED", "UNREAD", "FAVORITE"
+    static const char *kKeys[6] = {
+        "ALL BOOKS", "READING", "COMPLETED",
+        "FINISHED", "UNREAD", "FAVORITE"
     };
-    static const char *kLabels[8] = {
-        "All Books", "Reading", "Completed", "Finished",
-        "Recent", "Added", "Unread", "Favorites"
+    static const char *kLabels[6] = {
+        "All Books", "Reading", "Completed",
+        "Finished", "Unread", "Favorites"
     };
     int gap = 18;
-    int card_w = (cw - gap * 3) / 4;
+    int card_w = (cw - gap * 2) / 3;
     int card_h = 156;
     int grid_y = st_lbl_y + 44;
 
-    for (int i = 0; i < 8; ++i) {
-        int col = i % 4, row = i / 4;
+    for (int i = 0; i < 6; ++i) {
+        int col = i % 3, row = i / 3;
         int cx = mx + col * (card_w + gap);
         int cy = grid_y + row * (card_h + gap);
         r_fhub_status[i] = {cx, cy, card_w, card_h};
