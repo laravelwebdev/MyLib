@@ -298,20 +298,14 @@ static Rect r_sync_primary, r_sync_cancel;
 static Rect r_update_btn;
 static Rect r_update_box, r_update_row_check, r_update_row_install;
 static Rect r_update_btn_left, r_update_btn_right;
-// 0=closed, 1=entry (check / install row), 2=checking, 3=up-to-date, 4=changelog, 5=downloading/installing, 6=restart ready, 7=error
+// 0=closed, 1=entry (check / install row), 4=changelog (other states use native InkView dialogs)
 static int g_update_state = 0;
 static bool g_update_available = false;
 static bool g_update_from_cache = false;
 static mylib_update_info g_update_info{};
 static char g_update_last_checked[64] = "";
-static char g_update_error[160] = "";
-static int g_update_phase = 0; // 0=downloading, 1=verifying, 2=installing
-static int g_update_pct = 0;
-static long long g_update_dlnow = 0;
-static long long g_update_dltotal = 0;
 static volatile int g_update_cancelled = 0;
 static bool g_update_in_progress = false;
-static int g_update_job_kind = 0; // 1=check, 2=install
 static int g_update_last_error_kind = 1; // 1=check, 2=install
 static Rect r_view_close, r_gal_prev, r_gal_next;
 static Rect r_gal_slots[12];
@@ -1149,16 +1143,51 @@ static void load_cached_update_on_startup() {
     }
 }
 
-static void redraw_update_modal_partial() {
-    int W = ScreenWidth();
-    int H = ScreenHeight();
-    if (W <= 0 || W > 2000) W = 1264;
-    if (H <= 0 || H > 2000) H = 1680;
-    int PH = PanelHeight();
-    if (PH < 60 || PH > 140) PH = 96;
-    int dock_y = (H - PH) - 16;
-    draw_update_modal(W, dock_y);
-    PartialUpdate(r_update_box.x, r_update_box.y, r_update_box.w, r_update_box.h);
+static void on_update_cancel_btn(int /*button*/) {
+    set_update_cancelled(1);
+}
+
+static void start_update_check();
+static void start_update_install();
+
+static void show_update_error_dialog(const char *msg, int err_kind) {
+    g_update_last_error_kind = err_kind;
+    g_update_state = 0;
+    draw_ui();
+    char body[256];
+    std::snprintf(body, sizeof(body), "%s\nCurrent version %s was not modified.",
+                  (msg && msg[0]) ? msg : "Unable to reach update server.",
+                  MYLIB_VERSION);
+    int ans = DialogSynchro(ICON_ERROR, "UPDATE FAILED", body, "Retry", "Close", nullptr);
+    if (ans == 1) {
+        if (err_kind == 2 && g_update_available) start_update_install();
+        else start_update_check();
+    }
+}
+
+static void prompt_update_restart() {
+    g_update_state = 0;
+    draw_ui();
+    char body[192];
+    std::snprintf(body, sizeof(body), "MyLib %s has been installed.\nRestart now to apply?",
+                  g_update_info.version);
+    int ans = DialogSynchro(ICON_QUESTION, "UPDATE INSTALLED", body, "Restart", "Later", nullptr);
+    if (ans == 1) {
+        ClearTimer(resume_refresh_once);
+        ClearTimer(poll_sync_worker);
+        ClearTimer(poll_update_worker);
+        free_all_covers();
+        clear_cover_dir_cache();
+        clear_mini_covers();
+        clear_icon_btn_cache();
+        clear_donut_ring_cache();
+        close_app_fonts();
+        if (mylib_update_restart_app() != 0) {
+            load_app_fonts();
+            draw_ui();
+            Message(ICON_ERROR, "UPDATE FAILED", "Restart failed. Please reopen MyLib.", 4000);
+        }
+    }
 }
 
 static void update_worker_progress_cb(int phase, int pct, long long dlnow, long long dltotal, void * /*ud*/) {
@@ -1218,7 +1247,7 @@ static void poll_update_worker() {
     }
 
     if (!done) {
-        if (kind == 2 && g_update_state == 5) {
+        if (kind == 2 && __atomic_load_n(&g_update_cancelled, __ATOMIC_ACQUIRE) == 0) {
             bool changed = (phase != g_update_worker.last_drawn_phase) ||
                            (pct <= 0) || (pct >= 100) ||
                            (g_update_worker.last_drawn_pct < 0) ||
@@ -1226,11 +1255,21 @@ static void poll_update_worker() {
             if (changed) {
                 g_update_worker.last_drawn_phase = phase;
                 g_update_worker.last_drawn_pct = pct;
-                g_update_phase = phase;
-                g_update_pct = pct;
-                g_update_dlnow = dlnow;
-                g_update_dltotal = dltotal;
-                redraw_update_modal_partial();
+                char step_buf[128];
+                if (phase == 0) {
+                    if (dltotal > 0) {
+                        std::snprintf(step_buf, sizeof(step_buf), "Downloading %s\n%lld KB of %lld KB",
+                                      g_update_info.version, dlnow / 1024, dltotal / 1024);
+                    } else {
+                        std::snprintf(step_buf, sizeof(step_buf), "Downloading %s\nPlease wait...",
+                                      g_update_info.version);
+                    }
+                } else if (phase == 1) {
+                    std::snprintf(step_buf, sizeof(step_buf), "Verifying SHA-256\nChecking integrity...");
+                } else {
+                    std::snprintf(step_buf, sizeof(step_buf), "Installing update\nReplacing MyLib.app...");
+                }
+                UpdateProgressbar(step_buf, pct);
             }
         }
         SetHardTimer("update_poll", poll_update_worker, 250);
@@ -1243,8 +1282,8 @@ static void poll_update_worker() {
         pthread_join(g_update_worker.thread, nullptr);
         g_update_worker.thread_started = false;
     }
+    CloseProgressbar();
     g_update_in_progress = false;
-    g_update_job_kind = 0;
 
     if (rc == -2) {
         g_update_state = 1;
@@ -1259,44 +1298,37 @@ static void poll_update_worker() {
                 g_update_info = out;
                 g_update_available = true;
                 g_update_from_cache = false;
-                g_update_state = 1; // back to modal with new "Install Update" row
+                g_update_state = 1; // back to Entry modal with "Install Update" row
+                draw_ui();
             } else {
                 g_update_available = false;
                 g_update_from_cache = false;
-                g_update_state = 3; // Up to date
+                g_update_state = 0;
+                draw_ui();
+                char msg[160];
+                std::snprintf(msg, sizeof(msg), "You are on the latest version (%s).", MYLIB_VERSION);
+                Message(ICON_INFORMATION, "App Update", msg, 3000);
             }
         } else {
-            std::snprintf(g_update_error, sizeof(g_update_error), "%s", err[0] ? err : "Unable to reach update server");
-            g_update_last_error_kind = 1;
-            g_update_state = 7;
+            show_update_error_dialog(err, 1);
         }
     } else if (kind == 2) {
         if (rc == 0) {
             g_update_available = false;
             g_update_from_cache = false;
-            g_update_state = 6; // Ready to restart
+            prompt_update_restart();
         } else {
-            std::snprintf(g_update_error, sizeof(g_update_error), "%s", err[0] ? err : "Update failed");
-            g_update_last_error_kind = 2;
-            g_update_state = 7;
+            show_update_error_dialog(err, 2);
         }
     }
-    draw_ui();
 }
 
 static void start_update_check() {
     if (g_update_in_progress || g_sync_in_progress) return;
-    if (!require_network()) {
-        std::snprintf(g_update_error, sizeof(g_update_error), "No Wi-Fi connection");
-        g_update_last_error_kind = 1;
-        g_update_state = 7;
-        draw_ui();
-        return;
-    }
+    if (!require_network()) return;
     set_update_cancelled(0);
     g_update_in_progress = true;
-    g_update_job_kind = 1;
-    g_update_state = 2;
+    g_update_state = 0;
     {
         std::lock_guard<std::mutex> lk(g_update_worker.mu);
         g_update_worker.done = false;
@@ -1307,35 +1339,24 @@ static void start_update_check() {
         g_update_worker.err[0] = '\0';
     }
     draw_ui();
+    OpenProgressbar(ICON_INFORMATION, "APP UPDATE",
+                    "Checking for updates...\nConnecting to GitHub Releases", 15, on_update_cancel_btn);
     if (pthread_create(&g_update_worker.thread, nullptr, update_worker_thread_fn, nullptr) == 0) {
         g_update_worker.thread_started = true;
         SetHardTimer("update_poll", poll_update_worker, 250);
     } else {
+        CloseProgressbar();
         g_update_in_progress = false;
-        g_update_job_kind = 0;
-        std::snprintf(g_update_error, sizeof(g_update_error), "Failed to start update thread");
-        g_update_state = 7;
-        draw_ui();
+        show_update_error_dialog("Failed to start update thread.", 1);
     }
 }
 
 static void start_update_install() {
     if (g_update_in_progress || g_sync_in_progress || !g_update_available || !g_update_info.valid) return;
-    if (!require_network()) {
-        std::snprintf(g_update_error, sizeof(g_update_error), "Connect to Wi-Fi to download");
-        g_update_last_error_kind = 2;
-        g_update_state = 7;
-        draw_ui();
-        return;
-    }
+    if (!require_network()) return;
     set_update_cancelled(0);
     g_update_in_progress = true;
-    g_update_job_kind = 2;
-    g_update_phase = 0;
-    g_update_pct = 0;
-    g_update_dlnow = 0;
-    g_update_dltotal = g_update_info.size;
-    g_update_state = 5;
+    g_update_state = 0;
     {
         std::lock_guard<std::mutex> lk(g_update_worker.mu);
         g_update_worker.done = false;
@@ -1351,15 +1372,16 @@ static void start_update_install() {
         g_update_worker.err[0] = '\0';
     }
     draw_ui();
+    char init_txt[128];
+    std::snprintf(init_txt, sizeof(init_txt), "Downloading %s\nConnecting...", g_update_info.version);
+    OpenProgressbar(ICON_INFORMATION, "APP UPDATE", init_txt, 0, on_update_cancel_btn);
     if (pthread_create(&g_update_worker.thread, nullptr, update_worker_thread_fn, nullptr) == 0) {
         g_update_worker.thread_started = true;
         SetHardTimer("update_poll", poll_update_worker, 250);
     } else {
+        CloseProgressbar();
         g_update_in_progress = false;
-        g_update_job_kind = 0;
-        std::snprintf(g_update_error, sizeof(g_update_error), "Failed to start installer thread");
-        g_update_state = 7;
-        draw_ui();
+        show_update_error_dialog("Failed to start installer thread.", 2);
     }
 }
 
@@ -1498,12 +1520,8 @@ static int main_handler(int type, int par1, int par2) {
                 g_sync_state = 0;
                 draw_ui();
             } else if (g_update_state != 0) {
-                if (g_update_state == 2 || (g_update_state == 5 && g_update_phase == 0)) {
-                    set_update_cancelled(1);
-                } else if (g_update_state != 5) {
-                    g_update_state = 0;
-                    draw_ui();
-                }
+                g_update_state = 0;
+                draw_ui();
             } else if (g_list_kind != 0) {
                 g_list_kind = 0;
                 draw_ui();
@@ -1795,7 +1813,7 @@ static int main_handler(int type, int par1, int par2) {
             ptr_down_ms = 0;
             break;
         }
-        // App Update standalone modal taps
+        // App Update custom modals (Entry & Changelog; other states use native InkView dialogs)
         if (g_update_state != 0) {
             if (g_update_state == 1) {
                 if (r_update_row_check.contains(par1, par2)) {
@@ -1807,55 +1825,12 @@ static int main_handler(int type, int par1, int par2) {
                     g_update_state = 0;
                     draw_ui();
                 }
-            } else if (g_update_state == 2) {
-                if (r_update_btn_right.contains(par1, par2)) {
-                    set_update_cancelled(1);
-                }
-            } else if (g_update_state == 3) {
-                if (r_update_btn_left.contains(par1, par2)) {
-                    start_update_check();
-                } else if (r_update_btn_right.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
-                    g_update_state = 0;
-                    draw_ui();
-                }
             } else if (g_update_state == 4) {
                 if (r_update_btn_left.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
                     g_update_state = 1;
                     draw_ui();
                 } else if (r_update_btn_right.contains(par1, par2)) {
                     start_update_install();
-                }
-            } else if (g_update_state == 5) {
-                if (g_update_phase == 0 && r_update_btn_right.contains(par1, par2)) {
-                    set_update_cancelled(1);
-                }
-            } else if (g_update_state == 6) {
-                if (r_update_btn_left.contains(par1, par2)) {
-                    g_update_state = 0;
-                    draw_ui();
-                } else if (r_update_btn_right.contains(par1, par2)) {
-                    ClearTimer(resume_refresh_once);
-                    ClearTimer(poll_sync_worker);
-                    ClearTimer(poll_update_worker);
-                    free_all_covers();
-                    clear_mini_covers();
-                    clear_icon_btn_cache();
-                    clear_donut_ring_cache();
-                    close_app_fonts();
-                    if (mylib_update_restart_app() != 0) {
-                        load_app_fonts();
-                        std::snprintf(g_update_error, sizeof(g_update_error), "Restart failed. Please reopen MyLib.");
-                        g_update_state = 7;
-                        draw_ui();
-                    }
-                }
-            } else if (g_update_state == 7) {
-                if (r_update_btn_left.contains(par1, par2) || !r_update_box.contains(par1, par2)) {
-                    g_update_state = g_update_available ? 1 : 0;
-                    draw_ui();
-                } else if (r_update_btn_right.contains(par1, par2)) {
-                    if (g_update_last_error_kind == 2 && g_update_available) start_update_install();
-                    else start_update_check();
                 }
             }
             ptr_down_ms = 0;
@@ -2182,8 +2157,8 @@ static int main_handler(int type, int par1, int par2) {
             set_update_cancelled(1);
             pthread_join(g_update_worker.thread, nullptr);
             g_update_worker.thread_started = false;
+            CloseProgressbar();
             g_update_in_progress = false;
-            g_update_job_kind = 0;
         }
         free_all_covers();
         clear_cover_dir_cache();
@@ -2207,7 +2182,6 @@ static int main_handler(int type, int par1, int par2) {
             pthread_join(g_update_worker.thread, nullptr);
             g_update_worker.thread_started = false;
             g_update_in_progress = false;
-            g_update_job_kind = 0;
         }
         free_all_covers();
         clear_cover_dir_cache();
