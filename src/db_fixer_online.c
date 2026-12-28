@@ -1371,10 +1371,28 @@ static void push_readstat_table_to_redis_cmd(sqlite3 *sdb, const char *url,
     (void)token;
 }
 
-static int sync_readstat_with_redis(const char *url, const char *token,
-                                    bs_db_fix_progress_cb cb)
+static void report_stage(bs_db_fix_progress_cb cb, int stage_idx, int stage_total,
+                         const char *stage_title, int pct, const char *detail)
 {
-    report_prog(cb, 50, "Syncing reading stats with Redis...");
+    if (!cb) return;
+    if (pct < 1) pct = 1;
+    if (pct > 100) pct = 100;
+    char buf[192];
+    if (stage_total > 1) {
+        snprintf(buf, sizeof(buf), "(%d/%d) %s\n%s",
+                 stage_idx, stage_total, stage_title, detail ? detail : "");
+    } else {
+        snprintf(buf, sizeof(buf), "%s\n%s",
+                 stage_title, detail ? detail : "");
+    }
+    cb(pct, buf);
+}
+
+static int sync_readstat_with_redis(const char *url, const char *token,
+                                    bs_db_fix_progress_cb cb,
+                                    int stage_idx, int stage_total)
+{
+    report_stage(cb, stage_idx, stage_total, "Sync Metadata", 45, "Syncing reading stats...");
     char *s_resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:sessions\"]");
     char *b_resp = is_sync_cancelled() ? NULL : upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:books\"]");
     char *r_resp = is_sync_cancelled() ? NULL : upstash_post_cmd(url, token, "[\"GET\",\"mylib:readstat:retired\"]");
@@ -1589,12 +1607,13 @@ static int sync_readstat_with_redis(const char *url, const char *token,
 
 static int sync_explorer_state_with_redis(const char *explorer_path,
                                           const char *url, const char *token,
-                                          bs_db_fix_progress_cb cb)
+                                          bs_db_fix_progress_cb cb,
+                                          int stage_idx, int stage_total)
 {
     if (!explorer_path || !*explorer_path || !url || !*url || !token || !*token)
         return 1;
 
-    report_prog(cb, 98, "Syncing positions, favorites & collections...");
+    report_stage(cb, stage_idx, stage_total, "Sync Metadata", 92, "Syncing positions & collections...");
     char *resp = upstash_post_cmd(url, token, "[\"GET\",\"mylib:explorer:state\"]");
     if (!resp || !*resp) {
         free(resp);
@@ -1953,7 +1972,9 @@ static int download_url_to_file_ex(void *curl,
 static int download_url_to_file(const char *url, const char *out_path);
 
 static int download_missing_covers_batch(const fixer_book_list *books,
-                                         bs_db_fix_progress_cb cb)
+                                         bs_db_fix_progress_cb cb,
+                                         int stage_idx, int stage_total,
+                                         int start_pct)
 {
     mkdir("/mnt/ext1/system/cover_chache", 0755);
     mkdir("/mnt/ext1/system/cover_chache/hashed", 0755);
@@ -1971,7 +1992,10 @@ static int download_missing_covers_batch(const fixer_book_list *books,
         if (stat(out_path, &st) == 0 && st.st_size > 1024) continue;
         total_missing++;
     }
-    if (total_missing == 0) return 0;
+    if (total_missing == 0) {
+        report_stage(cb, stage_idx, stage_total, "Download Missing Covers", 100, "All covers are up to date");
+        return 0;
+    }
 
     /* Reuse one cached libcurl handle + CURL easy handle across the entire batch for HTTP/TLS keep-alive. */
     void *lib = get_libcurl_cached();
@@ -1999,6 +2023,8 @@ static int download_missing_covers_batch(const fixer_book_list *books,
 
     int downloaded = 0;
     int done_count = 0;
+    int span = 100 - start_pct;
+    if (span < 1) span = 1;
     for (size_t i = 0; i < books->count; ++i) {
         if (is_sync_cancelled()) break;
 
@@ -2014,10 +2040,10 @@ static int download_missing_covers_batch(const fixer_book_list *books,
         if (stat(out_path, &st) == 0 && st.st_size > 1024) continue;
 
         done_count++;
-        char step[96];
-        snprintf(step, sizeof(step), "Downloading cover %d/%d...",
-                 done_count, total_missing);
-        report_prog(cb, 90 + (done_count * 6) / total_missing, step);
+        char detail[96];
+        snprintf(detail, sizeof(detail), "%d / %d books", done_count, total_missing);
+        int pct = start_pct + (done_count * span) / total_missing;
+        report_stage(cb, stage_idx, stage_total, "Download Missing Covers", pct, detail);
         if (is_sync_cancelled()) break;
 
         if (download_url_to_file_ex(curl, easy_setopt, easy_perform, easy_reset,
@@ -2027,6 +2053,8 @@ static int download_missing_covers_batch(const fixer_book_list *books,
     }
 
     easy_cleanup(curl);
+    report_stage(cb, stage_idx, stage_total, "Download Missing Covers", 100,
+                 is_sync_cancelled() ? "Cancelled" : "Completed");
     return downloaded;
 }
 
@@ -2264,18 +2292,26 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     int do_cleanup = (flags & BS_SYNC_FLAG_CLEANUP) != 0;
     int do_covers = (flags & BS_SYNC_FLAG_COVERS) != 0;
 
+    int stage_total = (do_redis ? 1 : 0) + (do_cleanup ? 1 : 0) + (do_covers ? 1 : 0);
+    int stage_redis = do_redis ? 1 : 0;
+    int stage_cleanup = do_cleanup ? (stage_redis + 1) : 0;
+    int stage_covers = do_covers ? (stage_redis + (do_cleanup ? 1 : 0) + 1) : 0;
+
     char url[512] = "";
     char token[512] = "";
     fixer_book_list books;
     memset(&books, 0, sizeof(books));
 
     if (do_redis || do_covers) {
+        int fetch_stage = do_redis ? stage_redis : stage_covers;
+        const char *fetch_title = do_redis ? "Sync Metadata" : "Download Missing Covers";
+
         if (!config_path || !*config_path) {
             set_msg(out, "Config pbdbfixer.json path is missing");
             return -1;
         }
 
-        report_prog(cb, 10, "Reading configuration...");
+        report_stage(cb, fetch_stage, stage_total, fetch_title, 5, "Reading configuration...");
         char *cfg_json = NULL;
         size_t cfg_sz = 0;
         if (!read_text_file(config_path, &cfg_json, &cfg_sz)) {
@@ -2300,7 +2336,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         free(cfg_json);
 
         /* Online-only: fetch directly from Upstash Redis (no offline cache fallback). */
-        report_prog(cb, 22, "Connecting to Redis...");
+        report_stage(cb, fetch_stage, stage_total, fetch_title, 15, "Connecting to Redis...");
         char *resp = fetch_upstash_hgetall(url, token);
         if (!resp) {
             sqlite3_close(mem);
@@ -2308,7 +2344,8 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             return -1;
         }
 
-        report_prog(cb, 40, "Downloading metadata from Redis...");
+        report_stage(cb, fetch_stage, stage_total, fetch_title, do_redis ? 30 : 22,
+                     do_redis ? "Downloading metadata..." : "Fetching cover list...");
         if (!parse_redis_hgetall_json(mem, resp, &books) || books.count == 0) {
             free_book_list(&books);
             free(resp);
@@ -2324,13 +2361,16 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     /* Pull & merge remote readstat before explorer-3.db restore so fresh progress applies on Sync #1. */
     int redis_push_ok = 1;
     if (do_redis) {
-        if (!sync_readstat_with_redis(url, token, cb))
+        if (!sync_readstat_with_redis(url, token, cb, stage_redis, stage_total))
             redis_push_ok = 0;
     }
 
     /* Back up and modify explorer-3.db only when DB operations are requested. */
     if (do_redis || do_cleanup) {
-        report_prog(cb, 55, "Backing up library database...");
+        int bak_stage = do_redis ? stage_redis : stage_cleanup;
+        const char *bak_title = do_redis ? "Sync Metadata" : "Cleanup";
+        int bak_pct = do_redis ? 58 : 15;
+        report_stage(cb, bak_stage, stage_total, bak_title, bak_pct, "Backing up library database...");
         char backup_path[1024];
         int bn = snprintf(backup_path, sizeof(backup_path), "%s.pbdbfixer-bak",
                           explorer_path);
@@ -2362,16 +2402,16 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
 
         int tx_ok = 1;
         if (do_redis) {
-            report_prog(cb, 68, "Syncing book metadata & genres...");
+            report_stage(cb, stage_redis, stage_total, "Sync Metadata", 70, "Updating books & genres...");
             tx_ok = sync_json_to_db(db, &books, out);
             if (tx_ok) {
                 out->books_synced = sync_sort_fields(db);
-                report_prog(cb, 86, "Restoring reading progress...");
+                report_stage(cb, stage_redis, stage_total, "Sync Metadata", 82, "Restoring reading progress...");
                 out->progress_fixed = restore_progress_from_readstat(db);
             }
         }
         if (tx_ok && do_cleanup) {
-            report_prog(cb, 78, "Cleaning ghost books...");
+            report_stage(cb, stage_cleanup, stage_total, "Cleanup", 45, "Removing ghost books...");
             out->ghost_books_cleaned = remove_ghost_books(db);
         }
         if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
@@ -2391,20 +2431,26 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
         out->ok = 1;
     }
 
-    if (do_covers) {
-        out->covers_downloaded = download_missing_covers_batch(&books, cb);
+    if (do_redis && !is_sync_cancelled()) {
+        if (!sync_explorer_state_with_redis(explorer_path, url, token, cb, stage_redis, stage_total))
+            redis_push_ok = 0;
+        report_stage(cb, stage_redis, stage_total, "Sync Metadata", 100, "Completed");
+    }
+
+    if (do_cleanup) {
+        report_stage(cb, stage_cleanup, stage_total, "Cleanup", 80, "Cleaning system folders...");
+        out->system_folders_cleaned = clean_system_folders(storage_root);
+        report_stage(cb, stage_cleanup, stage_total, "Cleanup", 100, "Completed");
+    }
+
+    if (do_covers && !is_sync_cancelled()) {
+        int start_pct = do_redis ? 1 : 25;
+        out->covers_downloaded = download_missing_covers_batch(&books, cb, stage_covers, stage_total, start_pct);
     }
     free_book_list(&books);
 
-    if (do_cleanup) {
-        out->system_folders_cleaned = clean_system_folders(storage_root);
-    }
-    if (do_redis && !is_sync_cancelled()) {
-        if (!sync_explorer_state_with_redis(explorer_path, url, token, cb))
-            redis_push_ok = 0;
-    }
     int was_cancelled = is_sync_cancelled();
-    report_prog(cb, 100, was_cancelled ? "Sync cancelled." : "Sync complete.");
+    report_prog(cb, 100, was_cancelled ? "Sync & Maintenance\nCancelled" : "Sync & Maintenance\nCompleted");
 
     {
         char *p = out->message;

@@ -48,9 +48,22 @@ static void draw_books_popup(int W, int dock_y, const char *title,
         } else {
             FillArea(bx, by, cw, ch, BG_COVER);
             DrawRect(bx, by, cw, ch, MGRAY);
-            SetFont(f_hdr, DGRAY);
-            std::string init = ref.title.empty() ? "?" : ref.title.substr(0, 1);
-            DrawTextRect(bx, by, cw, ch, init.c_str(), ALIGN_CENTER | VALIGN_MIDDLE);
+            DrawLine(bx + 8, by, bx + 8, by + ch, LGRAY);
+            DrawLine(bx + 11, by, bx + 11, by + ch, WHITE);
+            std::string fb_title = ref.title;
+            std::string fb_author;
+            if (ref.book_idx >= 0 && ref.book_idx < static_cast<int>(all_books.size())) {
+                if (fb_title.empty()) fb_title = all_books[ref.book_idx].title;
+                fb_author = all_books[ref.book_idx].author;
+            }
+            std::string ct = clean_title(fb_title);
+            if (ct.empty()) ct = "Untitled";
+            SetFont(f_tiny, BLACK);
+            DrawTextRect(bx + 16, by + 18, cw - 24, ch / 2 + 12, ct.c_str(), ALIGN_LEFT | DOTS);
+            if (!fb_author.empty()) {
+                SetFont(f_tiny, DGRAY);
+                DrawTextRect(bx + 16, by + ch - 52, cw - 24, 38, fb_author.c_str(), ALIGN_LEFT | DOTS);
+            }
         }
         std::string cap = show_duration ? fmt_hm_bs(ref.seconds) : ref.date_str;
         SetFont(f_small, DGRAY);

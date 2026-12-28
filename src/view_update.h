@@ -1,249 +1,271 @@
 static void draw_update_modal(int W, int dock_y) {
-    int pw = std::min(W - 88, 900);
-    int ph = 340;
+    // Matches draw_sync_options_modal / draw_collection_popup dimensions & typography
+    const int pw = std::min(W - 88, 900);
+    const int pad = 38;
+    const int inner_w = pw - pad * 2;
+    const int row_h = 88;
+    const int bw = 176;
+    const int bh = 64;
+    const int btn_gap = 18;
+
+    int ph = 316;
     if (g_update_state == 1) {
-        ph = g_update_available ? 430 : 320;
+        ph = (g_update_available && g_update_info.valid) ? (186 + row_h * 2 + 34) : (186 + row_h + 34);
+    } else if (g_update_state == 2) {
+        ph = 304;
+    } else if (g_update_state == 3) {
+        ph = 330;
     } else if (g_update_state == 4) {
         int cl_lines = std::max(1, g_update_info.changelog_count);
-        ph = 370 + cl_lines * 42;
+        ph = 340 + cl_lines * 46;
+        if (ph > dock_y - 60) ph = dock_y - 60;
     } else if (g_update_state == 5) {
-        ph = 360;
-    } else if (g_update_state == 6 || g_update_state == 7) {
-        ph = 360;
+        ph = 326;
+    } else if (g_update_state == 6) {
+        ph = 330;
+    } else if (g_update_state == 7) {
+        ph = 326;
     }
-    int px = (W - pw) / 2;
-    int py = (dock_y - ph) / 2;
+
+    const int px = (W - pw) / 2;
+    const int py = (dock_y - ph) / 2;
+    const int ix = px + pad;
+    const int by = py + ph - 88;
+
     r_update_box = {px, py, pw, ph};
-    r_update_btn_left = {0, 0, 0, 0};
-    r_update_btn_right = {0, 0, 0, 0};
     r_update_row_check = {0, 0, 0, 0};
     r_update_row_install = {0, 0, 0, 0};
+    r_update_btn_left = {0, 0, 0, 0};
+    r_update_btn_right = {0, 0, 0, 0};
 
     draw_modal_frame(px, py, pw, ph);
 
+    // Header matching SYNC & MAINTENANCE + Home count pill
     const char *title = "APP UPDATE";
-    const char *badge = MYLIB_VERSION;
-    if (g_update_state == 3) badge = "LATEST";
-    else if (g_update_state == 4) { title = "UPDATE AVAILABLE"; badge = g_update_info.version; }
-    else if (g_update_state == 5) { title = (g_update_phase == 0) ? "DOWNLOADING UPDATE" : "INSTALLING UPDATE"; badge = g_update_info.version; }
-    else if (g_update_state == 6) { title = "UPDATE INSTALLED"; badge = g_update_info.version; }
-    else if (g_update_state == 7) { title = "UPDATE FAILED"; badge = "ERROR"; }
+    const char *pill_txt = MYLIB_VERSION;
+    if (g_update_state == 3) pill_txt = "UP TO DATE";
+    else if (g_update_state == 4) { title = "UPDATE AVAILABLE"; pill_txt = g_update_info.version; }
+    else if (g_update_state == 5) { title = (g_update_phase == 0) ? "DOWNLOADING UPDATE" : "INSTALLING UPDATE"; pill_txt = g_update_info.version; }
+    else if (g_update_state == 6) { title = "UPDATE INSTALLED"; pill_txt = g_update_info.version; }
+    else if (g_update_state == 7) { title = "UPDATE FAILED"; pill_txt = "ERROR"; }
+
+    SetFont(f_tiny, DGRAY);
+    int pill_w = std::max(104, StringWidth(pill_txt) + 32);
+    int pill_h = 40;
+    int pill_x = ix + inner_w - pill_w;
+    int pill_y = py + 24;
+    FillArea(pill_x, pill_y, pill_w, pill_h, BG_SUBTLE);
+    DrawRect(pill_x, pill_y, pill_w, pill_h, LGRAY);
+    DrawTextRect(pill_x, pill_y, pill_w, pill_h, pill_txt, ALIGN_CENTER | VALIGN_MIDDLE);
 
     SetFont(f_med, BLACK);
-    DrawTextRect(px + 38, py + 20, pw - 240, 48, title, ALIGN_LEFT | VALIGN_MIDDLE);
-    SetFont(f_tiny, DGRAY);
-    DrawTextRect(px + pw - 220, py + 20, 182, 48, badge, ALIGN_RIGHT | VALIGN_MIDDLE);
-    DrawLine(px + 38, py + 82, px + pw - 38, py + 82, LGRAY);
+    DrawTextRect(ix, py + 20, inner_w - pill_w - 20, 48, title, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+    DrawLine(ix, py + 82, ix + inner_w, py + 82, LGRAY);
 
-    int bw = 200, bh = 64, by = py + ph - 88;
-    int inner_x = px + 38;
-    int inner_w = pw - 76;
+    auto draw_outline_btn = [&](const Rect &r, const char *label) {
+        FillArea(r.x, r.y, r.w, r.h, WHITE);
+        DrawRect(r.x, r.y, r.w, r.h, LGRAY);
+        SetFont(f_small, BLACK);
+        DrawTextRect(r.x, r.y, r.w, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
+    };
+    auto draw_solid_btn = [&](const Rect &r, const char *label) {
+        FillArea(r.x, r.y, r.w, r.h, BLACK);
+        SetFont(f_small, WHITE);
+        DrawTextRect(r.x, r.y, r.w, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
+    };
+    auto draw_disabled_btn = [&](const Rect &r, const char *label) {
+        FillArea(r.x, r.y, r.w, r.h, LGRAY);
+        SetFont(f_small, DGRAY);
+        DrawTextRect(r.x, r.y, r.w, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
+    };
 
     if (g_update_state == 1) {
-        // Entry modal: Check row + optional Install Update row when update found (live or cached)
-        int row_h = 104;
-        int ry0 = py + 98;
-        r_update_row_check = {inner_x, ry0, inner_w, row_h};
-        DrawLine(inner_x, ry0 + row_h, inner_x + inner_w, ry0 + row_h, DIVIDER_LIGHT);
+        const int ry0 = py + 96;
+        // Row 1: Check for Updates
+        r_update_row_check = {ix, ry0, inner_w, row_h};
+        DrawLine(ix, ry0 + row_h, ix + inner_w, ry0 + row_h, DIVIDER_LIGHT);
 
-        SetFont(f_small, BLACK);
-        DrawTextRect(inner_x + 8, ry0 + 14, inner_w - 220, 38, "Check for Updates", ALIGN_LEFT | VALIGN_MIDDLE);
         char sub[128];
         if (g_update_available && g_update_info.version[0]) {
             std::snprintf(sub, sizeof(sub), "%s available%s",
                           g_update_info.version,
-                          g_update_from_cache ? " (cached)" : "");
+                          g_update_from_cache ? "  •  Cached" : "");
         } else if (g_update_last_checked[0]) {
-            std::snprintf(sub, sizeof(sub), "Last checked: %s", g_update_last_checked);
+            std::snprintf(sub, sizeof(sub), "Last checked %s", g_update_last_checked);
         } else {
-            std::snprintf(sub, sizeof(sub), "Current: %s", MYLIB_VERSION);
+            std::snprintf(sub, sizeof(sub), "Installed version %s", MYLIB_VERSION);
         }
-        SetFont(f_tiny, MGRAY);
-        DrawTextRect(inner_x + 8, ry0 + 54, inner_w - 220, 32, sub, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
-        int cbx = inner_x + inner_w - 170;
-        int cby = ry0 + (row_h - 56) / 2;
-        FillArea(cbx, cby, 162, 56, WHITE);
-        DrawRect(cbx, cby, 162, 56, BLACK);
+        const int rbw = 152;
+        const int rbh = 52;
+        const int rbx = ix + inner_w - rbw - 8;
+        const int rby = ry0 + (row_h - rbh) / 2;
+
         SetFont(f_small, BLACK);
-        DrawTextRect(cbx, cby, 162, 56, "Check", ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(ix + 12, ry0 + 12, inner_w - rbw - 40, 34, "Check for Updates", ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        SetFont(f_tiny, MGRAY);
+        DrawTextRect(ix + 12, ry0 + 48, inner_w - rbw - 40, 28, sub, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
+        Rect chk_btn = {rbx, rby, rbw, rbh};
+        draw_outline_btn(chk_btn, "Check");
+
+        // Row 2 (only shown when update found — live or cached offline)
         if (g_update_available && g_update_info.valid) {
-            int ry1 = ry0 + row_h + 10;
-            r_update_row_install = {inner_x, ry1, inner_w, row_h};
-            FillArea(inner_x, ry1, inner_w, row_h, BG_SUBTLE);
-            DrawLine(inner_x, ry1, inner_x + inner_w, ry1, BLACK);
-            DrawLine(inner_x, ry1 + 1, inner_x + inner_w, ry1 + 1, BLACK);
+            const int ry1 = ry0 + row_h;
+            r_update_row_install = {ix, ry1, inner_w, row_h};
+            FillArea(ix, ry1 + 1, inner_w, row_h - 2, BG_SUBTLE);
+            DrawLine(ix, ry1 + row_h, ix + inner_w, ry1 + row_h, DIVIDER_LIGHT);
 
             char ready_lbl[96];
-            std::snprintf(ready_lbl, sizeof(ready_lbl), "MyLib %s Ready", g_update_info.version);
-            SetFont(f_small, BLACK);
-            DrawTextRect(inner_x + 12, ry1 + 14, inner_w - 260, 38, ready_lbl, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
-
+            std::snprintf(ready_lbl, sizeof(ready_lbl), "MyLib %s available", g_update_info.version);
             char sz_lbl[96];
             if (g_update_info.size > 0) {
-                std::snprintf(sz_lbl, sizeof(sz_lbl), "%lld KB  ·  Release Notes", g_update_info.size / 1024);
+                std::snprintf(sz_lbl, sizeof(sz_lbl), "%lld KB  •  Tap to view changelog", g_update_info.size / 1024);
             } else {
-                std::snprintf(sz_lbl, sizeof(sz_lbl), "Release Notes");
+                std::snprintf(sz_lbl, sizeof(sz_lbl), "Tap to view changelog");
             }
+
+            const int ibw = 196;
+            const int ibx = ix + inner_w - ibw - 8;
+            const int iby = ry1 + (row_h - rbh) / 2;
+
+            SetFont(f_small, BLACK);
+            DrawTextRect(ix + 12, ry1 + 12, inner_w - ibw - 40, 34, ready_lbl, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             SetFont(f_tiny, DGRAY);
-            DrawTextRect(inner_x + 12, ry1 + 54, inner_w - 260, 32, sz_lbl, ALIGN_LEFT | VALIGN_MIDDLE);
+            DrawTextRect(ix + 12, ry1 + 48, inner_w - ibw - 40, 28, sz_lbl, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
-            int ibx = inner_x + inner_w - 236;
-            int iby = ry1 + (row_h - 56) / 2;
-            FillArea(ibx, iby, 224, 56, BLACK);
-            SetFont(f_small, WHITE);
-            DrawTextRect(ibx, iby, 224, 56, "Install Update", ALIGN_CENTER | VALIGN_MIDDLE);
+            Rect inst_btn = {ibx, iby, ibw, rbh};
+            draw_solid_btn(inst_btn, "Install Update");
         }
 
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
-        FillArea(r_update_btn_right.x, by, bw, bh, WHITE);
-        DrawRect(r_update_btn_right.x, by, bw, bh, LGRAY);
-        SetFont(f_small, BLACK);
-        DrawTextRect(r_update_btn_right.x, by, bw, bh, "Close", ALIGN_CENTER | VALIGN_MIDDLE);
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        draw_outline_btn(r_update_btn_right, "Close");
     } else if (g_update_state == 2) {
+        const int cy = py + 114;
         SetFont(f_small, BLACK);
-        DrawTextRect(inner_x, py + 122, inner_w, 46, "Checking for updates...", ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(ix + 4, cy, inner_w - 8, 40, "Checking for updates...", ALIGN_LEFT | VALIGN_MIDDLE);
         SetFont(f_tiny, MGRAY);
-        DrawTextRect(inner_x, py + 170, inner_w, 36, "Contacting GitHub Releases", ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(ix + 4, cy + 44, inner_w - 8, 32, "Connecting to GitHub Releases", ALIGN_LEFT | VALIGN_MIDDLE);
 
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
-        FillArea(r_update_btn_right.x, by, bw, bh, WHITE);
-        DrawRect(r_update_btn_right.x, by, bw, bh, LGRAY);
-        SetFont(f_small, BLACK);
-        DrawTextRect(r_update_btn_right.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        draw_outline_btn(r_update_btn_right, "Cancel");
     } else if (g_update_state == 3) {
+        const int cy = py + 112;
         SetFont(f_small, BLACK);
-        DrawTextRect(inner_x, py + 112, inner_w, 44, "MyLib is up to date", ALIGN_CENTER | VALIGN_MIDDLE);
-        char vbuf[96];
-        std::snprintf(vbuf, sizeof(vbuf), "Current version: %s", MYLIB_VERSION);
-        SetFont(f_tiny, DGRAY);
-        DrawTextRect(inner_x, py + 162, inner_w, 36, vbuf, ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(ix + 4, cy, inner_w - 8, 40, "You are on the latest version.", ALIGN_LEFT | VALIGN_MIDDLE);
+        char info_line[160];
         if (g_update_last_checked[0]) {
-            char cbuf[96];
-            std::snprintf(cbuf, sizeof(cbuf), "Last checked: %s", g_update_last_checked);
-            SetFont(f_tiny, MGRAY);
-            DrawTextRect(inner_x, py + 198, inner_w, 32, cbuf, ALIGN_CENTER | VALIGN_MIDDLE);
-        }
-
-        r_update_btn_left = {inner_x + inner_w - bw * 2 - 18, by, bw, bh};
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
-        FillArea(r_update_btn_left.x, by, bw, bh, WHITE);
-        DrawRect(r_update_btn_left.x, by, bw, bh, LGRAY);
-        SetFont(f_small, BLACK);
-        DrawTextRect(r_update_btn_left.x, by, bw, bh, "Check Again", ALIGN_CENTER | VALIGN_MIDDLE);
-        FillArea(r_update_btn_right.x, by, bw, bh, BLACK);
-        SetFont(f_small, WHITE);
-        DrawTextRect(r_update_btn_right.x, by, bw, bh, "OK", ALIGN_CENTER | VALIGN_MIDDLE);
-    } else if (g_update_state == 4) {
-        int box_y = py + 100;
-        FillArea(inner_x, box_y, inner_w, 72, BG_SUBTLE);
-        DrawRect(inner_x, box_y, inner_w, 72, BLACK);
-        char cmp_buf[128];
-        if (g_update_info.size > 0) {
-            std::snprintf(cmp_buf, sizeof(cmp_buf), "%s  ->  %s   (%lld KB)",
-                          MYLIB_VERSION, g_update_info.version, g_update_info.size / 1024);
+            std::snprintf(info_line, sizeof(info_line), "Version %s  •  Last checked %s",
+                          MYLIB_VERSION, g_update_last_checked);
         } else {
-            std::snprintf(cmp_buf, sizeof(cmp_buf), "%s  ->  %s",
-                          MYLIB_VERSION, g_update_info.version);
+            std::snprintf(info_line, sizeof(info_line), "Installed version %s", MYLIB_VERSION);
         }
-        SetFont(f_small, BLACK);
-        DrawTextRect(inner_x + 20, box_y, inner_w - 40, 72, cmp_buf, ALIGN_CENTER | VALIGN_MIDDLE);
+        SetFont(f_tiny, MGRAY);
+        DrawTextRect(ix + 4, cy + 46, inner_w - 8, 34, info_line, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
-        int cl_y = box_y + 92;
-        SetFont(f_label, MGRAY);
-        DrawString(inner_x, cl_y, "WHAT'S NEW");
-        cl_y += 38;
+        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        draw_outline_btn(r_update_btn_left, "Check");
+        draw_solid_btn(r_update_btn_right, "OK");
+    } else if (g_update_state == 4) {
+        // Version summary strip matching BG_CARD / BORDER_LIGHT KPI cards
+        const int box_y = py + 100;
+        const int box_h = 68;
+        FillArea(ix, box_y, inner_w, box_h, BG_CARD);
+        DrawRect(ix, box_y, inner_w, box_h, BORDER_LIGHT);
+
+        char cmp_buf[128];
+        std::snprintf(cmp_buf, sizeof(cmp_buf), "%s  ->  %s", MYLIB_VERSION, g_update_info.version);
         SetFont(f_small, BLACK);
+        DrawTextRect(ix + 20, box_y, inner_w - 180, box_h, cmp_buf, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        if (g_update_info.size > 0) {
+            char szb[48];
+            std::snprintf(szb, sizeof(szb), "%lld KB", g_update_info.size / 1024);
+            SetFont(f_tiny, MGRAY);
+            DrawTextRect(ix + inner_w - 160, box_y, 140, box_h, szb, ALIGN_RIGHT | VALIGN_MIDDLE);
+        }
+
+        int cl_y = box_y + box_h + 26;
+        SetFont(f_label, MGRAY);
+        DrawString(ix, cl_y, "WHAT'S NEW");
+        cl_y += 38;
+
+        SetFont(f_small, BLACK);
+        int max_y = by - 22;
         if (g_update_info.changelog_count > 0) {
             for (int i = 0; i < g_update_info.changelog_count; ++i) {
-                char line[180];
-                std::snprintf(line, sizeof(line), "- %s", g_update_info.changelog[i]);
-                DrawTextRect(inner_x + 8, cl_y + i * 42, inner_w - 16, 38, line, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+                int ly = cl_y + i * 44;
+                if (ly + 36 > max_y) break;
+                DrawCircle(ix + 10, ly + 19, 4, DGRAY);
+                DrawTextRect(ix + 26, ly, inner_w - 26, 38, g_update_info.changelog[i],
+                             ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
             }
         } else {
-            DrawTextRect(inner_x + 8, cl_y, inner_w - 16, 38, "- Maintenance & stability improvements", ALIGN_LEFT | VALIGN_MIDDLE);
+            DrawCircle(ix + 10, cl_y + 19, 4, DGRAY);
+            DrawTextRect(ix + 26, cl_y, inner_w - 26, 38, "Fix Bugs and improve performance",
+                         ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         }
 
-        r_update_btn_left = {inner_x + inner_w - bw * 2 - 18, by, bw, bh};
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
-        FillArea(r_update_btn_left.x, by, bw, bh, WHITE);
-        DrawRect(r_update_btn_left.x, by, bw, bh, LGRAY);
-        SetFont(f_small, BLACK);
-        DrawTextRect(r_update_btn_left.x, by, bw, bh, "Later", ALIGN_CENTER | VALIGN_MIDDLE);
-        FillArea(r_update_btn_right.x, by, bw, bh, BLACK);
-        SetFont(f_small, WHITE);
-        DrawTextRect(r_update_btn_right.x, by, bw, bh, "Update Now", ALIGN_CENTER | VALIGN_MIDDLE);
+        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        draw_outline_btn(r_update_btn_left, "Later");
+        draw_solid_btn(r_update_btn_right, "Install");
     } else if (g_update_state == 5) {
-        const char *step_txt = (g_update_phase == 0) ? "Downloading MyLib.app.new..."
+        const char *step_txt = (g_update_phase == 0) ? "Downloading update package..."
                              : (g_update_phase == 1) ? "Verifying SHA-256 checksum..."
                                                      : "Backing up & installing...";
+        const int sy = py + 110;
         SetFont(f_small, BLACK);
-        DrawTextRect(inner_x, py + 110, inner_w - 110, 40, step_txt, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        DrawTextRect(ix, sy, inner_w - 110, 38, step_txt, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         char pbuf[16];
         std::snprintf(pbuf, sizeof(pbuf), "%d%%", g_update_pct);
-        DrawTextRect(inner_x + inner_w - 100, py + 110, 100, 40, pbuf, ALIGN_RIGHT | VALIGN_MIDDLE);
+        DrawTextRect(ix + inner_w - 100, sy, 100, 38, pbuf, ALIGN_RIGHT | VALIGN_MIDDLE);
 
-        draw_progress_bar(inner_x, py + 166, inner_w, 24, g_update_pct);
+        draw_progress_bar(ix, sy + 50, inner_w, 18, g_update_pct);
 
         char szbuf[96];
         if (g_update_dltotal > 0) {
-            std::snprintf(szbuf, sizeof(szbuf), "%lld KB / %lld KB",
+            std::snprintf(szbuf, sizeof(szbuf), "%lld KB of %lld KB",
                           g_update_dlnow / 1024, g_update_dltotal / 1024);
         } else {
             std::snprintf(szbuf, sizeof(szbuf), "Please wait...");
         }
         SetFont(f_tiny, MGRAY);
-        DrawTextRect(inner_x, py + 202, inner_w, 34, szbuf, ALIGN_LEFT | VALIGN_MIDDLE);
+        DrawTextRect(ix, sy + 80, inner_w, 30, szbuf, ALIGN_LEFT | VALIGN_MIDDLE);
 
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
         if (g_update_phase == 0) {
-            FillArea(r_update_btn_right.x, by, bw, bh, WHITE);
-            DrawRect(r_update_btn_right.x, by, bw, bh, LGRAY);
-            SetFont(f_small, BLACK);
-            DrawTextRect(r_update_btn_right.x, by, bw, bh, "Cancel", ALIGN_CENTER | VALIGN_MIDDLE);
+            draw_outline_btn(r_update_btn_right, "Cancel");
         } else {
-            FillArea(r_update_btn_right.x, by, bw, bh, LGRAY);
-            SetFont(f_small, DGRAY);
-            DrawTextRect(r_update_btn_right.x, by, bw, bh, "Please Wait", ALIGN_CENTER | VALIGN_MIDDLE);
+            draw_disabled_btn(r_update_btn_right, "Installing");
         }
     } else if (g_update_state == 6) {
-        SetFont(f_small, BLACK);
-        DrawTextRect(inner_x, py + 114, inner_w, 46, "Ready to restart", ALIGN_CENTER | VALIGN_MIDDLE);
+        const int cy = py + 112;
         char msg[128];
-        std::snprintf(msg, sizeof(msg), "MyLib %s is installed. Restart now to apply.", g_update_info.version);
-        SetFont(f_tiny, DGRAY);
-        DrawTextRect(inner_x, py + 168, inner_w, 40, msg, ALIGN_CENTER | VALIGN_MIDDLE);
-        SetFont(f_tiny, MGRAY);
-        DrawTextRect(inner_x, py + 208, inner_w, 32, "Backup saved: MyLib.app.bak", ALIGN_CENTER | VALIGN_MIDDLE);
-
-        r_update_btn_left = {inner_x + inner_w - bw * 2 - 18, by, bw, bh};
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
-        FillArea(r_update_btn_left.x, by, bw, bh, WHITE);
-        DrawRect(r_update_btn_left.x, by, bw, bh, LGRAY);
+        std::snprintf(msg, sizeof(msg), "MyLib %s has been installed.", g_update_info.version);
         SetFont(f_small, BLACK);
-        DrawTextRect(r_update_btn_left.x, by, bw, bh, "Later", ALIGN_CENTER | VALIGN_MIDDLE);
-        FillArea(r_update_btn_right.x, by, bw, bh, BLACK);
-        SetFont(f_small, WHITE);
-        DrawTextRect(r_update_btn_right.x, by, bw, bh, "Restart Now", ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(ix + 4, cy, inner_w - 8, 40, msg, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
+        SetFont(f_tiny, MGRAY);
+        DrawTextRect(ix + 4, cy + 46, inner_w - 8, 34, "Restart now to apply the new version.", ALIGN_LEFT | VALIGN_MIDDLE);
+
+        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        draw_outline_btn(r_update_btn_left, "Later");
+        draw_solid_btn(r_update_btn_right, "Restart");
     } else if (g_update_state == 7) {
+        const int cy = py + 112;
         SetFont(f_small, BLACK);
-        DrawTextRect(inner_x, py + 116, inner_w, 46,
-                     g_update_error[0] ? g_update_error : "Unable to reach update server",
-                     ALIGN_CENTER | VALIGN_MIDDLE | DOTS);
+        DrawTextRect(ix + 4, cy, inner_w - 8, 40,
+                     g_update_error[0] ? g_update_error : "Unable to reach update server.",
+                     ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         char msg[128];
-        std::snprintf(msg, sizeof(msg), "Current version (%s) was not modified.", MYLIB_VERSION);
+        std::snprintf(msg, sizeof(msg), "Current version %s was not modified.", MYLIB_VERSION);
         SetFont(f_tiny, MGRAY);
-        DrawTextRect(inner_x, py + 172, inner_w, 36, msg, ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(ix + 4, cy + 46, inner_w - 8, 34, msg, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
-        r_update_btn_left = {inner_x + inner_w - bw * 2 - 18, by, bw, bh};
-        r_update_btn_right = {inner_x + inner_w - bw, by, bw, bh};
-        FillArea(r_update_btn_left.x, by, bw, bh, WHITE);
-        DrawRect(r_update_btn_left.x, by, bw, bh, LGRAY);
-        SetFont(f_small, BLACK);
-        DrawTextRect(r_update_btn_left.x, by, bw, bh, "Close", ALIGN_CENTER | VALIGN_MIDDLE);
-        FillArea(r_update_btn_right.x, by, bw, bh, BLACK);
-        SetFont(f_small, WHITE);
-        DrawTextRect(r_update_btn_right.x, by, bw, bh, "Retry", ALIGN_CENTER | VALIGN_MIDDLE);
+        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
+        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        draw_outline_btn(r_update_btn_left, "Close");
+        draw_solid_btn(r_update_btn_right, "Retry");
     }
 }

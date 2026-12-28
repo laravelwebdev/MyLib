@@ -749,6 +749,7 @@ struct SyncWorkerState {
     std::string step;
     std::string last_drawn_step;
     int last_drawn_pct = -1;
+    long long last_drawn_ms = 0;
     int rc = -1;
     bs_db_fix_result res{};
 };
@@ -810,13 +811,17 @@ static void poll_sync_worker() {
 
     if (!done) {
         if (__atomic_load_n(&g_sync_cancelled, __ATOMIC_ACQUIRE) == 0) {
-            bool is_cover = (cur.rfind("Downloading cover", 0) == 0);
+            bool is_cover = (cur.find("Download Missing Covers") != std::string::npos);
+            long long now = now_ms();
+            bool cover_tick = (is_cover && cur != g_sync_worker.last_drawn_step &&
+                               (g_sync_worker.last_drawn_ms == 0 || now - g_sync_worker.last_drawn_ms >= 400));
             bool step_changed = (!is_cover && cur != g_sync_worker.last_drawn_step);
-            if (step_changed || pct <= 0 || pct >= 100 ||
+            if (step_changed || cover_tick || pct <= 0 || pct >= 100 ||
                 g_sync_worker.last_drawn_pct < 0 || pct < g_sync_worker.last_drawn_pct ||
                 pct - g_sync_worker.last_drawn_pct >= 5) {
                 g_sync_worker.last_drawn_step = cur;
                 g_sync_worker.last_drawn_pct = pct;
+                g_sync_worker.last_drawn_ms = now;
                 UpdateProgressbar(cur.c_str(), pct);
             }
         }
@@ -826,6 +831,7 @@ static void poll_sync_worker() {
 
     g_sync_worker.last_drawn_step.clear();
     g_sync_worker.last_drawn_pct = -1;
+    g_sync_worker.last_drawn_ms = 0;
     if (g_sync_worker.thread_started) {
         pthread_join(g_sync_worker.thread, nullptr);
         g_sync_worker.thread_started = false;
@@ -1896,6 +1902,7 @@ static int main_handler(int type, int par1, int par2) {
                         g_sync_worker.step = g_sync_opt_redis ? "Starting online sync..." : "Starting local maintenance...";
                         g_sync_worker.last_drawn_step.clear();
                         g_sync_worker.last_drawn_pct = -1;
+                        g_sync_worker.last_drawn_ms = 0;
                         g_sync_worker.done = false;
                         g_sync_worker.rc = -1;
                         g_sync_worker.res = bs_db_fix_result{};
