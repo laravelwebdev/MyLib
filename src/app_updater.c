@@ -811,10 +811,15 @@ int mylib_update_download_and_install(const mylib_update_info *info,
     /* Backup current binary (best effort) */
     copy_file_raw(MYLIB_APP_PATH, MYLIB_APP_BAK_PATH);
 
+    /* /mnt/ext1 on PocketBook is typically FAT32/exFAT where chmod() may return EPERM/ENOTSUP.
+       Treat chmod as best-effort so updates succeed on both POSIX and FAT/exFAT storage. */
     if (chmod(MYLIB_APP_NEW_PATH, 0755) != 0) {
-        unlink(MYLIB_APP_NEW_PATH);
-        set_err(err, err_sz, "Failed to set execute permission");
-        return -1;
+        int ch_err = errno;
+        if (ch_err != EPERM && ch_err != ENOTSUP && ch_err != EOPNOTSUPP && ch_err != EINVAL) {
+            unlink(MYLIB_APP_NEW_PATH);
+            set_err(err, err_sz, "Failed to set execute permission");
+            return -1;
+        }
     }
     if (rename(MYLIB_APP_NEW_PATH, MYLIB_APP_PATH) != 0) {
         unlink(MYLIB_APP_NEW_PATH);

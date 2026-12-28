@@ -62,21 +62,25 @@ static void draw_update_modal(int W, int dock_y) {
     DrawTextRect(ix, py + 20, inner_w - pill_w - 20, 48, title, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
     DrawLine(ix, py + 82, ix + inner_w, py + 82, LGRAY);
 
+    auto calc_btn_w = [&](const char *label, int min_w) {
+        SetFont(f_small, BLACK);
+        return std::max(min_w, StringWidth(label) + 52);
+    };
     auto draw_outline_btn = [&](const Rect &r, const char *label) {
         FillArea(r.x, r.y, r.w, r.h, WHITE);
         DrawRect(r.x, r.y, r.w, r.h, LGRAY);
         SetFont(f_small, BLACK);
-        DrawTextRect(r.x, r.y, r.w, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(r.x + 8, r.y, r.w - 16, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
     };
     auto draw_solid_btn = [&](const Rect &r, const char *label) {
         FillArea(r.x, r.y, r.w, r.h, BLACK);
         SetFont(f_small, WHITE);
-        DrawTextRect(r.x, r.y, r.w, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(r.x + 8, r.y, r.w - 16, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
     };
     auto draw_disabled_btn = [&](const Rect &r, const char *label) {
         FillArea(r.x, r.y, r.w, r.h, LGRAY);
         SetFont(f_small, DGRAY);
-        DrawTextRect(r.x, r.y, r.w, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
+        DrawTextRect(r.x + 8, r.y, r.w - 16, r.h, label, ALIGN_CENTER | VALIGN_MIDDLE);
     };
 
     if (g_update_state == 1) {
@@ -96,8 +100,8 @@ static void draw_update_modal(int W, int dock_y) {
             std::snprintf(sub, sizeof(sub), "Installed version %s", MYLIB_VERSION);
         }
 
-        const int rbw = 152;
-        const int rbh = 52;
+        const int rbw = calc_btn_w("Check", 176);
+        const int rbh = 56;
         const int rbx = ix + inner_w - rbw - 8;
         const int rby = ry0 + (row_h - rbh) / 2;
 
@@ -125,7 +129,7 @@ static void draw_update_modal(int W, int dock_y) {
                 std::snprintf(sz_lbl, sizeof(sz_lbl), "Tap to view changelog");
             }
 
-            const int ibw = 196;
+            const int ibw = calc_btn_w("Install Update", 240);
             const int ibx = ix + inner_w - ibw - 8;
             const int iby = ry1 + (row_h - rbh) / 2;
 
@@ -138,7 +142,8 @@ static void draw_update_modal(int W, int dock_y) {
             draw_solid_btn(inst_btn, "Install Update");
         }
 
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        const int cbw = calc_btn_w("Close", bw);
+        r_update_btn_right = {ix + inner_w - cbw, by, cbw, bh};
         draw_outline_btn(r_update_btn_right, "Close");
     } else if (g_update_state == 2) {
         const int cy = py + 114;
@@ -147,7 +152,8 @@ static void draw_update_modal(int W, int dock_y) {
         SetFont(f_tiny, MGRAY);
         DrawTextRect(ix + 4, cy + 44, inner_w - 8, 32, "Connecting to GitHub Releases", ALIGN_LEFT | VALIGN_MIDDLE);
 
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        const int cbw = calc_btn_w("Cancel", bw);
+        r_update_btn_right = {ix + inner_w - cbw, by, cbw, bh};
         draw_outline_btn(r_update_btn_right, "Cancel");
     } else if (g_update_state == 3) {
         const int cy = py + 112;
@@ -163,8 +169,10 @@ static void draw_update_modal(int W, int dock_y) {
         SetFont(f_tiny, MGRAY);
         DrawTextRect(ix + 4, cy + 46, inner_w - 8, 34, info_line, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
-        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        const int lw = calc_btn_w("Check", bw);
+        const int rw = calc_btn_w("OK", bw);
+        r_update_btn_right = {ix + inner_w - rw, by, rw, bh};
+        r_update_btn_left  = {r_update_btn_right.x - btn_gap - lw, by, lw, bh};
         draw_outline_btn(r_update_btn_left, "Check");
         draw_solid_btn(r_update_btn_right, "OK");
     } else if (g_update_state == 4) {
@@ -206,8 +214,10 @@ static void draw_update_modal(int W, int dock_y) {
                          ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
         }
 
-        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        const int lw = calc_btn_w("Later", bw);
+        const int rw = calc_btn_w("Install", bw);
+        r_update_btn_right = {ix + inner_w - rw, by, rw, bh};
+        r_update_btn_left  = {r_update_btn_right.x - btn_gap - lw, by, lw, bh};
         draw_outline_btn(r_update_btn_left, "Later");
         draw_solid_btn(r_update_btn_right, "Install");
     } else if (g_update_state == 5) {
@@ -233,10 +243,13 @@ static void draw_update_modal(int W, int dock_y) {
         SetFont(f_tiny, MGRAY);
         DrawTextRect(ix, sy + 80, inner_w, 30, szbuf, ALIGN_LEFT | VALIGN_MIDDLE);
 
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
         if (g_update_phase == 0) {
+            const int rw = calc_btn_w("Cancel", bw);
+            r_update_btn_right = {ix + inner_w - rw, by, rw, bh};
             draw_outline_btn(r_update_btn_right, "Cancel");
         } else {
+            const int rw = calc_btn_w("Installing", bw);
+            r_update_btn_right = {ix + inner_w - rw, by, rw, bh};
             draw_disabled_btn(r_update_btn_right, "Installing");
         }
     } else if (g_update_state == 6) {
@@ -248,8 +261,10 @@ static void draw_update_modal(int W, int dock_y) {
         SetFont(f_tiny, MGRAY);
         DrawTextRect(ix + 4, cy + 46, inner_w - 8, 34, "Restart now to apply the new version.", ALIGN_LEFT | VALIGN_MIDDLE);
 
-        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        const int lw = calc_btn_w("Later", bw);
+        const int rw = calc_btn_w("Restart", bw);
+        r_update_btn_right = {ix + inner_w - rw, by, rw, bh};
+        r_update_btn_left  = {r_update_btn_right.x - btn_gap - lw, by, lw, bh};
         draw_outline_btn(r_update_btn_left, "Later");
         draw_solid_btn(r_update_btn_right, "Restart");
     } else if (g_update_state == 7) {
@@ -263,8 +278,10 @@ static void draw_update_modal(int W, int dock_y) {
         SetFont(f_tiny, MGRAY);
         DrawTextRect(ix + 4, cy + 46, inner_w - 8, 34, msg, ALIGN_LEFT | VALIGN_MIDDLE | DOTS);
 
-        r_update_btn_left  = {ix + inner_w - bw * 2 - btn_gap, by, bw, bh};
-        r_update_btn_right = {ix + inner_w - bw, by, bw, bh};
+        const int lw = calc_btn_w("Close", bw);
+        const int rw = calc_btn_w("Retry", bw);
+        r_update_btn_right = {ix + inner_w - rw, by, rw, bh};
+        r_update_btn_left  = {r_update_btn_right.x - btn_gap - lw, by, lw, bh};
         draw_outline_btn(r_update_btn_left, "Close");
         draw_solid_btn(r_update_btn_right, "Retry");
     }
