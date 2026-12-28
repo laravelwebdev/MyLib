@@ -784,6 +784,16 @@ static void *sync_worker_thread_fn(void * /*arg*/) {
 
 static void reload_db_views();
 
+static void reset_missing_cover_caches() {
+    clear_cover_dir_cache();
+    clear_mini_covers();
+    for (auto &b : all_books) {
+        if (!b.cover_hero)  b.cover_hero_tried  = false;
+        if (!b.cover_thumb) b.cover_thumb_tried = false;
+        if (!b.cover_gal)   b.cover_gal_tried   = false;
+    }
+}
+
 static void poll_sync_worker() {
     if (!g_sync_in_progress) return;
 
@@ -838,6 +848,9 @@ static void poll_sync_worker() {
     if (sync_ok) {
         g_detail_synopsis_id = -1;
         reload_db_views();
+        if (res.covers_downloaded > 0) {
+            reset_missing_cover_caches();
+        }
         check_db_changed();
     }
     draw_ui();
@@ -987,6 +1000,7 @@ static void run_cover_download_action() {
 
     if (rc == 0) {
         clear_cover_dir_cache();
+        clear_mini_covers();
         if (bk.cover_hero && bk.cover_hero != bk.cover_thumb && bk.cover_hero != bk.cover_gal) std::free(bk.cover_hero);
         if (bk.cover_gal && bk.cover_gal != bk.cover_thumb) std::free(bk.cover_gal);
         if (bk.cover_thumb) std::free(bk.cover_thumb);
@@ -1909,6 +1923,9 @@ static int main_handler(int type, int par1, int par2) {
                         if (sync_ok) {
                             g_detail_synopsis_id = -1;
                             reload_db_views();
+                            if (res.covers_downloaded > 0) {
+                                reset_missing_cover_caches();
+                            }
                             check_db_changed();
                         }
                         draw_ui();
