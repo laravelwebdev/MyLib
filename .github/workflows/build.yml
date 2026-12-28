@@ -161,6 +161,7 @@ jobs:
           BUILD_DATE: ${{ steps.meta.outputs.date }}
           REPO: ${{ github.repository }}
         run: |
+          cp MyLib.app MyLib.app.bin
           python3 - <<'PY'
           import hashlib, json, os, pathlib
 
@@ -185,7 +186,7 @@ jobs:
               "date": os.environ["BUILD_DATE"],
               "size": size,
               "sha256": sha256,
-              "download_url": f"https://github.com/{repo}/releases/download/{version}/MyLib.app",
+              "download_url": f"https://github.com/{repo}/releases/download/{version}/MyLib.app.bin",
               "changelog": lines,
           }
           pathlib.Path("version.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -195,7 +196,7 @@ jobs:
               notes.extend(f"- {l}" for l in lines)
           else:
               notes.append("- Maintenance build")
-          notes.extend(["", f"- **SHA-256**: `{sha256}`", f"- **Size**: {size} bytes"])
+          notes.extend(["", f"- **SHA-256**: `{sha256}`", f"- **Size**: {size} bytes", "", "> File rilis diunggah sebagai `MyLib.app.bin` karena GitHub Releases memblokir ekstensi `.app`. Untuk instalasi manual, rename menjadi `MyLib.app`."])
           pathlib.Path("/tmp/release_notes.md").write_text("\n".join(notes) + "\n", encoding="utf-8")
           PY
           cat version.json
@@ -220,7 +221,7 @@ jobs:
           body_path: /tmp/release_notes.md
           make_latest: true
           files: |
-            MyLib.app
+            MyLib.app.bin
             version.json
             icons/mylib.bmp
             icons/mylib_f.bmp
