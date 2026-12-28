@@ -59,15 +59,15 @@ static inline int sample_cover_gray(const unsigned char *row, int sx, int bpp) {
     return (p[2] * 77 + p[1] * 150 + p[0] * 29) >> 8;
 }
 
-static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h) {
-    if (!src || src->width == 0 || src->height == 0 || dst_w <= 0 || dst_h <= 0) return src;
-    if (src->depth != 8 && src->depth != 24 && src->depth != 32) return src;
+static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h, bool free_src = true) {
+    if (!src || src->width == 0 || src->height == 0 || dst_w <= 0 || dst_h <= 0) return free_src ? src : nullptr;
+    if (src->depth != 8 && src->depth != 24 && src->depth != 32) return free_src ? src : nullptr;
     int bpp = src->depth / 8;
     int sw = src->width;
     int sh = src->height;
     int min_stride = sw * bpp;
     int sstride = (src->scanline >= min_stride) ? src->scanline : min_stride;
-    if (src->depth == 8 && sw == dst_w && sh == dst_h) return src;
+    if (free_src && src->depth == 8 && sw == dst_w && sh == dst_h) return src;
 
     // Fit full height (never crop top/bottom):
     // - narrower image: scale full height, center horizontally with white padding left & right
@@ -90,7 +90,7 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
 
     size_t out_bytes = 8 + static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) + 16;
     ibitmap *dst = static_cast<ibitmap *>(std::calloc(1, out_bytes));
-    if (!dst) return src;
+    if (!dst) return free_src ? src : nullptr;
     dst->width = static_cast<unsigned short>(dst_w);
     dst->height = static_cast<unsigned short>(dst_h);
     dst->depth = 8;
@@ -139,7 +139,7 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h)
             std::memset(drow + right_start, rc, static_cast<size_t>(dst_w - right_start));
         }
     }
-    std::free(src);
+    if (free_src) std::free(src);
     return dst;
 }
 

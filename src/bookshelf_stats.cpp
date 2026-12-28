@@ -384,12 +384,6 @@ static ibitmap *ensure_book_cover(BookItem &b, int mode, int tw, int th) {
     if (!b.fast_hash.empty() || !b.resource_id.empty()) {
         slot = find_cached_cover(b.fast_hash, b.resource_id, b.storage_id, tw, th);
     }
-    if (!slot && b.is_local && !b.full_path.empty() && b.full_path[0] == '/') {
-        struct stat st{};
-        if (stat(b.full_path.c_str(), &st) == 0) {
-            slot = GetBookCover(b.full_path.c_str(), tw, th);
-        }
-    }
     return slot;
 }
 
@@ -636,14 +630,13 @@ static ibitmap *get_mini_cover_ref(const BsBookRef &ref, int tw, int th) {
     ibitmap *bmp = nullptr;
     if (ref.book_idx >= 0 && ref.book_idx < static_cast<int>(all_books.size())) {
         BookItem &b = all_books[ref.book_idx];
-        if (!b.fast_hash.empty() || !b.resource_id.empty()) {
-            bmp = find_cached_cover(b.fast_hash, b.resource_id, b.storage_id, tw, th);
+        // Fast path: reuse already-decoded cover bitmap from RAM (no disk I/O or PNG/JPEG decode)
+        ibitmap *ram_src = b.cover_gal ? b.cover_gal : (b.cover_thumb ? b.cover_thumb : b.cover_hero);
+        if (ram_src) {
+            bmp = scale_cover_fill_8bit(ram_src, tw, th, false);
         }
-        if (!bmp && b.is_local && !b.full_path.empty() && b.full_path[0] == '/') {
-            struct stat st{};
-            if (stat(b.full_path.c_str(), &st) == 0) {
-                bmp = GetBookCover(b.full_path.c_str(), tw, th);
-            }
+        if (!bmp && (!b.fast_hash.empty() || !b.resource_id.empty())) {
+            bmp = find_cached_cover(b.fast_hash, b.resource_id, b.storage_id, tw, th);
         }
     }
     // Fallback matching better-stats resolve_cover(): direct firmware cover_chache/hashed/<cover_key>.png
@@ -659,7 +652,7 @@ static ibitmap *get_mini_cover_ref(const BsBookRef &ref, int tw, int th) {
             bmp = find_cached_cover(h, "", 1, tw, th);
         }
     }
-    if (g_mini_covers.size() >= 64) {
+    if (g_mini_covers.size() >= 192) {
         clear_mini_covers();
     }
     g_mini_covers[key] = bmp;
@@ -1632,7 +1625,6 @@ static int main_handler(int type, int par1, int par2) {
                     } else {
                         g_page = (g_page > 1) ? g_page - 1 : 4;
                     }
-                    refresh_if_db_changed();
                     draw_ui();
                 }
                 break;
