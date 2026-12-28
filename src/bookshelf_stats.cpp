@@ -1205,18 +1205,9 @@ static void prompt_update_restart() {
                   g_update_info.version);
     int ans = DialogSynchro(ICON_QUESTION, "UPDATE INSTALLED", body, "Restart", "Later", nullptr);
     if (ans == 1) {
-        ClearTimer(resume_refresh_once);
-        ClearTimer(poll_sync_worker);
-        ClearTimer(poll_update_worker);
-        free_all_covers();
-        clear_cover_dir_cache();
-        clear_mini_covers();
-        clear_icon_btn_cache();
-        clear_donut_ring_cache();
-        close_app_fonts();
-        if (mylib_update_restart_app() != 0) {
-            load_app_fonts();
-            draw_ui();
+        if (std::system("(sleep 1; \"" MYLIB_APP_PATH "\") </dev/null >/dev/null 2>&1 &") == 0) {
+            CloseApp();
+        } else {
             Message(ICON_ERROR, "UPDATE FAILED", "Restart failed. Please reopen MyLib.", 4000);
         }
     }
