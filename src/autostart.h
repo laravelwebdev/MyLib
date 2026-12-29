@@ -35,11 +35,13 @@ static inline std::string mylib_read_file(const char *path, size_t max_bytes) {
 }
 
 static inline bool mylib_write_file_atomic(const char *path, const std::string &data, int mode) {
-    std::string tmp = std::string(path) + ".mylib-tmp";
+    std::string tmp = std::string(path) + ".mylib-tmp." + std::to_string(static_cast<long>(getpid()));
     FILE *tf = std::fopen(tmp.c_str(), "wb");
     if (!tf) return false;
     bool ok = (std::fwrite(data.data(), 1, data.size(), tf) == data.size());
-    std::fclose(tf);
+    if (ok && std::fflush(tf) != 0) ok = false;
+    if (ok && fsync(fileno(tf)) != 0) ok = false;
+    if (std::fclose(tf) != 0) ok = false;
     if (!ok) {
         std::remove(tmp.c_str());
         return false;
@@ -158,15 +160,19 @@ static inline void ensure_mylib_registered() {
 
     size_t apps_key = raw.find("\"applications\"");
     if (apps_key == std::string::npos) return;
-    size_t apps_brace = raw.find('{', apps_key);
+    size_t apps_colon = raw.find(':', apps_key + 14);
+    if (apps_colon == std::string::npos) return;
+    size_t apps_brace = raw.find('{', apps_colon);
     if (apps_brace == std::string::npos) return;
-    const std::string entry =
+    size_t next_non_ws = raw.find_first_not_of(" \t\r\n", apps_brace + 1);
+    bool apps_empty = (next_non_ws != std::string::npos && raw[next_non_ws] == '}');
+    const std::string entry = std::string(
         "\n    \"U_mylib\": {\n"
         "      \"path\": \"" MYLIB_APP_PATH "\",\n"
         "      \"title\": \"MyLib\",\n"
         "      \"icon\": { \"path\": \"applications/icons/mylib.bmp\" },\n"
         "      \"focused_icon\": { \"path\": \"applications/icons/mylib_f.bmp\" }\n"
-        "    },";
+        "    }") + (apps_empty ? "\n" : ",");
     raw.insert(apps_brace + 1, entry);
 
     size_t view_key = raw.find("\"view\"");
@@ -233,9 +239,9 @@ static inline void ensure_tracker_autostart() {
         "    if mkdir \"$lockdir\" 2>/dev/null; then\n"
         "        date +%s > \"$lockdir/ts\" 2>/dev/null\n"
         "        if command -v setsid >/dev/null 2>&1; then\n"
-        "            (trap 'rm -f \"$lockdir/ts\" 2>/dev/null; rmdir \"$lockdir\" 2>/dev/null' EXIT; sleep \"$START_DELAY\"; setsid \"$app\" --daemon </dev/null >/dev/null 2>&1) &\n"
+        "            (trap \"rm -f '$lockdir/ts' 2>/dev/null; rmdir '$lockdir' 2>/dev/null\" EXIT; sleep \"$START_DELAY\"; setsid \"$app\" --daemon </dev/null >/dev/null 2>&1) &\n"
         "        else\n"
-        "            (trap 'rm -f \"$lockdir/ts\" 2>/dev/null; rmdir \"$lockdir\" 2>/dev/null' EXIT; sleep \"$START_DELAY\"; \"$app\" --daemon </dev/null >/dev/null 2>&1) &\n"
+        "            (trap \"rm -f '$lockdir/ts' 2>/dev/null; rmdir '$lockdir' 2>/dev/null\" EXIT; sleep \"$START_DELAY\"; \"$app\" --daemon </dev/null >/dev/null 2>&1) &\n"
         "        fi\n"
         "    fi\n"
         "fi\n"
@@ -249,9 +255,11 @@ static inline void ensure_tracker_autostart() {
         "\n"
         "book=\"$1\"\n"
         "ext=$(printf '%s' \"${book##*.}\" | tr 'A-Z' 'a-z')\n"
+        "case \"$ext\" in *[!a-z0-9]*) ext=\"\" ;; esac\n"
         "reader=\"\"\n"
         "\n"
         "for table in \"$user_cfg\" \"$sys_cfg\"; do\n"
+        "    [ -n \"$ext\" ] || break\n"
         "    line=$(grep -i \"^${ext}:\" \"$table\" 2>/dev/null | head -n 1)\n"
         "    [ -z \"$line\" ] && continue\n"
         "    IFS=,\n"

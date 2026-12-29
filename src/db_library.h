@@ -56,14 +56,25 @@ static void load_data() {
     categories.clear();
     g_stats = GlobalStats{};
 
-    // Prepare last-7-day labels
+    // Prepare last-7-day labels and YYYY-MM-DD keys (DST-safe)
     std::time_t now_t = std::time(nullptr);
+    std::tm now_local = *std::localtime(&now_t);
+    now_local.tm_hour = 12;
+    now_local.tm_min = 0;
+    now_local.tm_sec = 0;
+    now_local.tm_isdst = -1;
+    std::time_t noon_today = std::mktime(&now_local);
+    char day_keys[7][16];
     const char *wdays[7] = {"S", "M", "T", "W", "T", "F", "S"};
     for (int i = 0; i < 7; ++i) {
-        std::time_t dt = now_t - (6 - i) * 86400;
+        std::time_t dt = noon_today - (6 - i) * 86400;
         std::tm *tmv = std::localtime(&dt);
         if (tmv) {
             std::snprintf(g_stats.daily_labels[i], 4, "%s", wdays[tmv->tm_wday]);
+            std::snprintf(day_keys[i], 16, "%04d-%02d-%02d",
+                          tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday);
+        } else {
+            day_keys[i][0] = '\0';
         }
     }
 
@@ -74,10 +85,10 @@ static void load_data() {
             "SELECT b.id, IFNULL(b.title,''), IFNULL(b.author,''), "
             "'', "
             "IFNULL(b.series,''), IFNULL(b.numinseries,0), "
-            "MAX(IFNULL(f.ext,'')), "
+            "IFNULL((SELECT f2.ext FROM files f2 LEFT JOIN storages st2 ON st2.id = f2.storageid WHERE f2.book_id = b.id ORDER BY CASE WHEN st2.type = 1 THEN 0 ELSE 1 END, f2.id LIMIT 1),''), "
             "IFNULL(MIN(CASE WHEN st.type = 1 AND f.storageid IS NOT NULL THEN IFNULL(fo.name,'') || '/' || IFNULL(f.filename,'') ELSE NULL END),''), "
             "IFNULL(MIN(CASE WHEN st.type = 2 THEN IFNULL(fo.name,'') || '/' || IFNULL(f.filename,'') ELSE NULL END),''), "
-            "MAX(CASE WHEN typeof(f.fast_hash)='text' AND length(f.fast_hash)=32 THEN lower(f.fast_hash) ELSE IFNULL(lower(hex(f.fast_hash)),'') END), "
+            "IFNULL((SELECT CASE WHEN typeof(f2.fast_hash)='text' AND length(f2.fast_hash)=32 THEN lower(f2.fast_hash) ELSE IFNULL(lower(hex(f2.fast_hash)),'') END FROM files f2 LEFT JOIN storages st2 ON st2.id = f2.storageid WHERE f2.book_id = b.id AND f2.fast_hash IS NOT NULL ORDER BY CASE WHEN st2.type = 1 THEN 0 ELSE 1 END, f2.id LIMIT 1),''), "
             "IFNULL(b.resource_id,''), "
             "MAX(IFNULL(s.cpage,0)), MAX(IFNULL(s.npage,0)), MAX(IFNULL(s.completed,0)), MAX(MAX(IFNULL(s.position_ts,0), IFNULL(s.opentime,0))), "
             "SUM(CASE WHEN st.type = 2 THEN 1 ELSE 0 END), "
@@ -107,7 +118,7 @@ static void load_data() {
                 const unsigned char *a = sqlite3_column_text(stmt, 2);
                 const unsigned char *g = sqlite3_column_text(stmt, 3);
                 const unsigned char *sr = sqlite3_column_text(stmt, 4);
-                item.num_in_series = sqlite3_column_int(stmt, 5);
+                item.num_in_series = sqlite3_column_double(stmt, 5);
                 const unsigned char *e = sqlite3_column_text(stmt, 6);
                 const unsigned char *p = sqlite3_column_text(stmt, 7);
                 const unsigned char *cp = sqlite3_column_text(stmt, 8);
@@ -273,8 +284,8 @@ static void load_data() {
             for (const auto &b : all_books) {
                 if (b.opentime > 0) cnt_recent_read++;
                 if (b.completed) cnt_completed++;
-                else if (b.cpage > 0) cnt_reading++;
-                else if (b.opentime == 0) cnt_unread++;
+                else if (b.opentime > 0 || b.cpage > 0) cnt_reading++;
+                else cnt_unread++;
                 if (b.first_finished_ts > 0) cnt_finished++;
                 if (b.favorite) cnt_fav++;
             }
@@ -386,7 +397,7 @@ static void load_data() {
         // Exact better-stats current streak (noon-to-noon consecutive days with >= 60s reading)
         const char *sql_streak =
             "SELECT date(end_time,'unixepoch','localtime') d FROM sessions "
-            "GROUP BY d HAVING SUM(active_seconds) >= 60 ORDER BY d DESC LIMIT 366";
+            "GROUP BY d HAVING SUM(active_seconds) >= 60 ORDER BY d DESC";
         if (sqlite3_prepare_v2(bsdb, sql_streak, -1, &stmt, nullptr) == 0 && stmt) {
             std::tm tnow = *std::localtime(&now_t);
             tnow.tm_hour = 12;
@@ -416,27 +427,33 @@ static void load_data() {
             sqlite3_finalize(stmt);
         }
 
-        // Last 7 days breakdown (matches Calendar >= 60s per book per day)
+        // Last 7 days breakdown (DST-safe via localtime date string)
         std::tm *today_tm = std::localtime(&now_t);
         std::tm midnight_tm = *today_tm;
         midnight_tm.tm_hour = 0;
         midnight_tm.tm_min = 0;
         midnight_tm.tm_sec = 0;
+        midnight_tm.tm_isdst = -1;
         long long today_start = static_cast<long long>(std::mktime(&midnight_tm));
-        long long win_start = today_start - 6 * 86400;
+        long long win_start = today_start - 7 * 86400;
         char q7[384];
         std::snprintf(
             q7, sizeof(q7),
-            "SELECT (end_time - %lld) / 86400, SUM(active_seconds), "
+            "SELECT date(end_time,'unixepoch','localtime') d, SUM(active_seconds), "
             "IFNULL(SUM(pages_read),0) "
             "FROM sessions WHERE end_time >= %lld "
-            "GROUP BY 1, lower(fast_hash) HAVING SUM(active_seconds) >= 60",
-            win_start, win_start);
+            "GROUP BY d, lower(fast_hash) HAVING SUM(active_seconds) >= 60",
+            win_start);
         if (sqlite3_prepare_v2(bsdb, q7, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
-                int day_diff = sqlite3_column_int(stmt, 0);
+                const char *ds = reinterpret_cast<const char *>(sqlite3_column_text(stmt, 0));
                 long long sec = sqlite3_column_int64(stmt, 1);
                 long long pg = sqlite3_column_int64(stmt, 2);
+                if (!ds) continue;
+                int day_diff = -1;
+                for (int di = 0; di < 7; ++di) {
+                    if (std::strcmp(ds, day_keys[di]) == 0) { day_diff = di; break; }
+                }
                 if (day_diff >= 0 && day_diff < 7) {
                     g_stats.daily_secs[day_diff] += sec;
                     g_stats.week_seconds += sec;
@@ -644,45 +661,57 @@ static void add_book_to_collection(int idx, const std::string &raw_name) {
     sqlite3 *db = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/explorer-3/explorer-3.db", &db, SQLITE_OPEN_READWRITE, nullptr) == 0 && db) {
         sqlite3_busy_timeout(db, 3000);
-        sqlite3_stmt *st = nullptr;
-        if (sqlite3_prepare_v2(db, "SELECT id FROM bookshelfs WHERE name = ?1 COLLATE NOCASE LIMIT 1", -1, &st, nullptr) == 0 && st) {
-            sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
-            if (sqlite3_step(st) == SQLITE_ROW) shelf_id = sqlite3_column_int64(st, 0);
-            sqlite3_finalize(st);
-        }
-        if (shelf_id > 0) {
-            if (sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 0, ts = ?1 WHERE id = ?2", -1, &st, nullptr) == 0 && st) {
-                sqlite3_bind_int64(st, 1, now_ts);
-                sqlite3_bind_int64(st, 2, shelf_id);
-                if (sqlite3_step(st) != SQLITE_DONE) shelf_id = -1;
-                sqlite3_finalize(st);
-            }
-        } else {
-            char uuid_buf[64];
-            std::snprintf(uuid_buf, sizeof(uuid_buf), "%08lX-%04X-7%03X-A%03X-%012llX",
-                          static_cast<unsigned long>(now_ts),
-                          static_cast<unsigned int>(bk.id & 0xFFFF),
-                          static_cast<unsigned int>((now_ts >> 4) & 0x0FFF),
-                          static_cast<unsigned int>((bk.id * 31) & 0x0FFF),
-                          static_cast<unsigned long long>(now_ts * 1000003ULL + bk.id));
-            if (sqlite3_prepare_v2(db, "INSERT INTO bookshelfs(name, is_deleted, ts, uuid) VALUES(?1, 0, ?2, ?3)", -1, &st, nullptr) == 0 && st) {
+        if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == 0) {
+            sqlite3_stmt *st = nullptr;
+            if (sqlite3_prepare_v2(db, "SELECT id FROM bookshelfs WHERE name = ?1 COLLATE NOCASE LIMIT 1", -1, &st, nullptr) == 0 && st) {
                 sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_bind_int64(st, 2, now_ts);
-                sqlite3_bind_text(st, 3, uuid_buf, -1, SQLITE_TRANSIENT);
-                if (sqlite3_step(st) == SQLITE_DONE) shelf_id = sqlite3_last_insert_rowid(db);
+                if (sqlite3_step(st) == SQLITE_ROW) shelf_id = sqlite3_column_int64(st, 0);
                 sqlite3_finalize(st);
             }
-        }
-        if (shelf_id > 0) {
-            if (sqlite3_prepare_v2(db,
-                    "INSERT INTO bookshelfs_books(bookshelfid, bookid, ts, is_deleted) VALUES(?1, ?2, ?3, 0) "
-                    "ON CONFLICT(bookshelfid, bookid) DO UPDATE SET is_deleted = 0, ts = excluded.ts",
-                    -1, &st, nullptr) == 0 && st) {
-                sqlite3_bind_int64(st, 1, shelf_id);
-                sqlite3_bind_int64(st, 2, bk.id);
-                sqlite3_bind_int64(st, 3, now_ts);
-                db_ok = (sqlite3_step(st) == SQLITE_DONE);
-                sqlite3_finalize(st);
+            if (shelf_id > 0) {
+                if (sqlite3_prepare_v2(db, "UPDATE bookshelfs SET is_deleted = 0, ts = ?1 WHERE id = ?2", -1, &st, nullptr) == 0 && st) {
+                    sqlite3_bind_int64(st, 1, now_ts);
+                    sqlite3_bind_int64(st, 2, shelf_id);
+                    if (sqlite3_step(st) != SQLITE_DONE) shelf_id = -1;
+                    sqlite3_finalize(st);
+                } else {
+                    shelf_id = -1;
+                }
+            } else {
+                char uuid_buf[64];
+                std::snprintf(uuid_buf, sizeof(uuid_buf), "%08lX-%04X-7%03X-A%03X-%012llX",
+                              static_cast<unsigned long>(now_ts),
+                              static_cast<unsigned int>(bk.id & 0xFFFF),
+                              static_cast<unsigned int>((now_ts >> 4) & 0x0FFF),
+                              static_cast<unsigned int>((bk.id * 31) & 0x0FFF),
+                              static_cast<unsigned long long>(now_ts * 1000003ULL + bk.id));
+                if (sqlite3_prepare_v2(db, "INSERT INTO bookshelfs(name, is_deleted, ts, uuid) VALUES(?1, 0, ?2, ?3)", -1, &st, nullptr) == 0 && st) {
+                    sqlite3_bind_text(st, 1, cname.c_str(), -1, SQLITE_TRANSIENT);
+                    sqlite3_bind_int64(st, 2, now_ts);
+                    sqlite3_bind_text(st, 3, uuid_buf, -1, SQLITE_TRANSIENT);
+                    if (sqlite3_step(st) == SQLITE_DONE) shelf_id = sqlite3_last_insert_rowid(db);
+                    sqlite3_finalize(st);
+                }
+            }
+            if (shelf_id > 0) {
+                if (sqlite3_prepare_v2(db,
+                        "INSERT INTO bookshelfs_books(bookshelfid, bookid, ts, is_deleted) VALUES(?1, ?2, ?3, 0) "
+                        "ON CONFLICT(bookshelfid, bookid) DO UPDATE SET is_deleted = 0, ts = excluded.ts",
+                        -1, &st, nullptr) == 0 && st) {
+                    sqlite3_bind_int64(st, 1, shelf_id);
+                    sqlite3_bind_int64(st, 2, bk.id);
+                    sqlite3_bind_int64(st, 3, now_ts);
+                    db_ok = (sqlite3_step(st) == SQLITE_DONE);
+                    sqlite3_finalize(st);
+                }
+            }
+            if (db_ok) {
+                if (sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) != 0) {
+                    sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+                    db_ok = false;
+                }
+            } else {
+                sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
             }
         }
     }

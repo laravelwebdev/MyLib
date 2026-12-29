@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,13 +79,28 @@ static void sha256_init(sha256_ctx *ctx)
 
 static void sha256_update(sha256_ctx *ctx, const uint8_t data[], size_t len)
 {
-    for (size_t i = 0; i < len; ++i) {
-        ctx->data[ctx->datalen++] = data[i];
+    size_t off = 0;
+    if (ctx->datalen > 0) {
+        size_t need = 64 - ctx->datalen;
+        size_t take = (len < need) ? len : need;
+        memcpy(ctx->data + ctx->datalen, data, take);
+        ctx->datalen += (uint32_t)take;
+        off += take;
         if (ctx->datalen == 64) {
             sha256_transform(ctx, ctx->data);
             ctx->bitlen += 512;
             ctx->datalen = 0;
         }
+    }
+    while (off + 64 <= len) {
+        sha256_transform(ctx, data + off);
+        ctx->bitlen += 512;
+        off += 64;
+    }
+    if (off < len) {
+        size_t rem = len - off;
+        memcpy(ctx->data, data + off, rem);
+        ctx->datalen = (uint32_t)rem;
     }
 }
 
@@ -547,14 +563,29 @@ static int check_cancel_cb(void *p, long long a, long long b, long long c, long 
     return is_cancelled((volatile int *)p);
 }
 
+static pthread_mutex_t g_updater_curl_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_updater_curl_once = PTHREAD_ONCE_INIT;
+static void *g_updater_curl_lib = NULL;
+
+static void init_updater_curl_global(void)
+{
+    if (!g_updater_curl_lib) return;
+    typedef int (*global_init_fn)(long);
+    global_init_fn ginit = (global_init_fn)dlsym(g_updater_curl_lib, "curl_global_init");
+    if (ginit) ginit(3L /* CURL_GLOBAL_DEFAULT */);
+}
+
 static void *get_libcurl_cached(void)
 {
-    static void *s_lib = NULL;
-    if (!s_lib) {
-        s_lib = dlopen("libcurl.so.4", RTLD_LAZY);
-        if (!s_lib) s_lib = dlopen("libcurl.so", RTLD_LAZY);
+    pthread_mutex_lock(&g_updater_curl_mu);
+    if (!g_updater_curl_lib) {
+        g_updater_curl_lib = dlopen("libcurl.so.4", RTLD_LAZY);
+        if (!g_updater_curl_lib) g_updater_curl_lib = dlopen("libcurl.so", RTLD_LAZY);
     }
-    return s_lib;
+    void *lib = g_updater_curl_lib;
+    pthread_mutex_unlock(&g_updater_curl_mu);
+    if (lib) pthread_once(&g_updater_curl_once, init_updater_curl_global);
+    return lib;
 }
 
 int mylib_update_check(const char *manifest_url,

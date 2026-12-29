@@ -10,11 +10,12 @@ struct DonutCacheEntry {
     int r_outer = 0, r_inner = 0, pct = -1, bg_color = 0;
     ibitmap *bmp = nullptr;
 };
-static DonutCacheEntry g_donut_cache[8];
+static constexpr int kDonutCacheSlots = 32;
+static DonutCacheEntry g_donut_cache[kDonutCacheSlots];
 static int g_donut_cache_next = 0;
 
 static inline void clear_donut_ring_cache() {
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kDonutCacheSlots; ++i) {
         if (g_donut_cache[i].bmp) {
             std::free(g_donut_cache[i].bmp);
             g_donut_cache[i].bmp = nullptr;
@@ -29,7 +30,7 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
     if (pct > 100) pct = 100;
     int size = r_outer * 2 + 4;
     int half = size / 2;
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kDonutCacheSlots; ++i) {
         if (g_donut_cache[i].bmp &&
             g_donut_cache[i].r_outer == r_outer &&
             g_donut_cache[i].r_inner == r_inner &&
@@ -72,7 +73,7 @@ static inline void draw_donut_ring(int cx, int cy, int r_outer, int r_inner, int
     }
     DrawBitmap(cx - half, cy - half, bmp);
     DonutCacheEntry &slot = g_donut_cache[g_donut_cache_next];
-    g_donut_cache_next = (g_donut_cache_next + 1) % 8;
+    g_donut_cache_next = (g_donut_cache_next + 1) % kDonutCacheSlots;
     if (slot.bmp) std::free(slot.bmp);
     slot = {r_outer, r_inner, pct, bg_color, bmp};
 }
@@ -400,24 +401,22 @@ static inline void draw_circle_badge_masked(int cx, int cy, int r, int kind) {
     DrawCircle(cx, cy, r + 2, COVER_WHITE);
     int size = static_cast<int>(bmp->width);
     int half = size / 2;
-    double r_lim = static_cast<double>(r) + 0.5;
+    int r_lim2 = r * r + r; /* matches (r + 0.5)^2 - 0.25 */
     for (int py = 0; py < size; ++py) {
         const unsigned char *row = bmp->data + py * size;
-        double dy = static_cast<double>(py - half);
-        int px = 0;
-        while (px < size) {
-            double dx = static_cast<double>(px - half);
-            if (dx * dx + dy * dy > r_lim * r_lim) {
-                ++px;
-                continue;
-            }
+        int dy = py - half;
+        int rem2 = r_lim2 - dy * dy;
+        if (rem2 < 0) continue;
+        int span = static_cast<int>(std::sqrt(static_cast<double>(rem2)));
+        int x0 = half - span;
+        int x1 = half + span;
+        if (x0 < 0) x0 = 0;
+        if (x1 >= size) x1 = size - 1;
+        int px = x0;
+        while (px <= x1) {
             unsigned char sh = row[px];
             int run_start = px++;
-            while (px < size) {
-                double dx2 = static_cast<double>(px - half);
-                if (dx2 * dx2 + dy * dy > r_lim * r_lim || row[px] != sh) break;
-                ++px;
-            }
+            while (px <= x1 && row[px] == sh) ++px;
             int col = (static_cast<int>(sh) << 16) | (static_cast<int>(sh) << 8) | static_cast<int>(sh);
             FillArea(cx - half + run_start, cy - half + py, px - run_start, 1, col);
         }

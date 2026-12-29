@@ -73,10 +73,30 @@ async function loadRetiredMap(db) {
 
 function resolveHash(map, fh) {
   let cur = fh;
-  for (let i = 0; i < 8 && map.has(cur); i++) {
-    cur = map.get(cur);
+  const seen = new Set([cur]);
+  while (map.has(cur)) {
+    const next = map.get(cur);
+    if (!next || seen.has(next)) break;
+    seen.add(next);
+    cur = next;
   }
   return cur;
+}
+
+function asStr(v, fallback = "") {
+  return typeof v === "string" ? v : (typeof v === "number" || typeof v === "boolean") ? String(v) : fallback;
+}
+
+function asNonNegInt(v, fallback = 0) {
+  if (v === null || v === undefined || v === "") return fallback;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : fallback;
+}
+
+function asOptInt(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
 }
 
 function clampLimit(val, def = 200, max = 500) {
@@ -156,6 +176,8 @@ async function handleUpsertBooks(request, db) {
       b.numinseries === null || b.numinseries === undefined || b.numinseries === ""
         ? null
         : Number(b.numinseries);
+    const hasDel = Object.prototype.hasOwnProperty.call(b || {}, "is_deleted");
+    const delVal = hasDel ? (b.is_deleted ? 1 : 0) : null;
     await pushBatchStmt(
       db,
       stmts,
@@ -165,7 +187,7 @@ async function handleUpsertBooks(request, db) {
              fast_hash, title, author, series, numinseries, genre,
              description, cover_image, drive_file_id, ext, filename, is_deleted, updated_at
            ) VALUES(
-             ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,
+             ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,IFNULL(?12, 0),
              MAX(?13, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books))
            )
            ON CONFLICT(fast_hash) DO UPDATE SET
@@ -179,7 +201,7 @@ async function handleUpsertBooks(request, db) {
              drive_file_id = excluded.drive_file_id,
              ext           = excluded.ext,
              filename      = excluded.filename,
-             is_deleted    = excluded.is_deleted,
+             is_deleted    = COALESCE(?12, books.is_deleted),
              updated_at    = excluded.updated_at
            WHERE books.title         IS NOT excluded.title
               OR books.author        IS NOT excluded.author
@@ -191,21 +213,21 @@ async function handleUpsertBooks(request, db) {
               OR books.drive_file_id IS NOT excluded.drive_file_id
               OR books.ext           IS NOT excluded.ext
               OR books.filename      IS NOT excluded.filename
-              OR books.is_deleted    IS NOT excluded.is_deleted`
+              OR (?12 IS NOT NULL AND books.is_deleted IS NOT ?12)`
         )
         .bind(
           fh,
-          String(b.title ?? ""),
-          String(b.author ?? ""),
-          String(b.series ?? ""),
+          asStr(b.title),
+          asStr(b.author),
+          asStr(b.series),
           Number.isFinite(numVal) ? numVal : null,
-          String(b.genre ?? ""),
-          String(b.description ?? ""),
-          String(b.cover_image ?? ""),
-          String(b.drive_file_id ?? ""),
-          String(b.ext ?? ""),
-          String(b.filename ?? ""),
-          b.is_deleted ? 1 : 0,
+          asStr(b.genre),
+          asStr(b.description),
+          asStr(b.cover_image),
+          asStr(b.drive_file_id),
+          asStr(b.ext),
+          asStr(b.filename),
+          delVal,
           now
         )
     );
@@ -318,11 +340,11 @@ async function handlePostState(request, db) {
     const rawFh = normHash(r?.fast_hash || r?.fh);
     if (!isValidHash(rawFh)) continue;
     const fh = resolveHash(retMap, rawFh);
-    const pos = typeof r.position === "string" ? r.position : "";
-    const posTs = Number(r.position_ts || 0);
+    const pos = typeof r.position === "string" && r.position.trim().length > 0 ? r.position : "";
+    const posTs = pos ? asNonNegInt(r.position_ts, 0) : 0;
     const fav = r.favorite ? 1 : 0;
-    const favTs = Number(r.favorite_ts || 0);
-    const finTs = Number(r.first_finished_ts || 0);
+    const favTs = asNonNegInt(r.favorite_ts, 0);
+    const finTs = asNonNegInt(r.first_finished_ts, 0);
 
     await pushBatchStmt(
       db,
@@ -414,7 +436,10 @@ async function handlePostReadstat(request, db) {
     const o = normHash(r?.old_hash || r?.old);
     const n = normHash(r?.new_hash || r?.new);
     if (isValidHash(o) && isValidHash(n) && o !== n) {
-      retMap.set(o, n);
+      const resolvedTarget = resolveHash(retMap, n);
+      if (resolvedTarget !== o) {
+        retMap.set(o, n);
+      }
     }
   }
 
@@ -423,7 +448,7 @@ async function handlePostReadstat(request, db) {
 
   for (const s of sessItems) {
     const rawFh = normHash(s?.fast_hash);
-    const startTime = Number(s?.start_time || 0);
+    const startTime = asNonNegInt(s?.start_time, 0);
     if (!isValidHash(rawFh) || startTime <= 0) continue;
     const fh = resolveHash(retMap, rawFh);
     await pushBatchStmt(
@@ -450,18 +475,19 @@ async function handlePostReadstat(request, db) {
            WHERE excluded.end_time > readstat_sessions.end_time
               OR excluded.active_seconds > readstat_sessions.active_seconds
               OR excluded.pages_read > readstat_sessions.pages_read
-              OR excluded.recovered < readstat_sessions.recovered`
+              OR excluded.recovered < readstat_sessions.recovered
+              OR (readstat_sessions.pages_start IS NULL AND excluded.pages_start IS NOT NULL)`
         )
         .bind(
           fh,
           startTime,
-          Number(s.end_time || 0),
-          Number(s.active_seconds || 0),
-          s.pages_start === null || s.pages_start === undefined ? null : Number(s.pages_start),
-          s.pages_end === null || s.pages_end === undefined ? null : Number(s.pages_end),
+          asNonNegInt(s.end_time, 0),
+          asNonNegInt(s.active_seconds, 0),
+          asOptInt(s.pages_start),
+          asOptInt(s.pages_end),
           s.recovered ? 1 : 0,
-          Number(s.sleep_end || 0),
-          Number(s.pages_read || 0),
+          asOptInt(s.sleep_end) ?? 0,
+          asNonNegInt(s.pages_read, 0),
           now
         )
     );
@@ -489,54 +515,48 @@ async function handlePostReadstat(request, db) {
              cover        = CASE WHEN length(excluded.cover) > 0 THEN excluded.cover ELSE readstat_books.cover END,
              cpage        = CASE
                WHEN excluded.last_seen > readstat_books.last_seen
-                 OR (excluded.last_seen = readstat_books.last_seen AND IFNULL(excluded.cpage, 0) > IFNULL(readstat_books.cpage, 0))
+                 THEN COALESCE(excluded.cpage, readstat_books.cpage)
+               WHEN excluded.last_seen = readstat_books.last_seen AND excluded.cpage IS NOT NULL AND IFNULL(excluded.cpage, 0) > IFNULL(readstat_books.cpage, 0)
                  THEN excluded.cpage ELSE readstat_books.cpage END,
-             npage        = MAX(IFNULL(readstat_books.npage,0), IFNULL(excluded.npage,0)),
-             completed    = MAX(readstat_books.completed, excluded.completed),
-             completed_ts = CASE
-               WHEN readstat_books.completed_ts > 0 AND excluded.completed_ts > 0
-                 THEN MIN(readstat_books.completed_ts, excluded.completed_ts)
-               ELSE MAX(readstat_books.completed_ts, excluded.completed_ts) END,
+             npage        = CASE
+               WHEN excluded.last_seen > readstat_books.last_seen AND IFNULL(excluded.npage,0) > 0
+                 THEN excluded.npage ELSE COALESCE(readstat_books.npage, excluded.npage) END,
+             completed    = CASE WHEN excluded.last_seen > readstat_books.last_seen THEN excluded.completed ELSE readstat_books.completed END,
+             completed_ts = CASE WHEN excluded.last_seen > readstat_books.last_seen THEN excluded.completed_ts ELSE readstat_books.completed_ts END,
              last_seen    = MAX(readstat_books.last_seen, excluded.last_seen),
              updated_at   = excluded.updated_at
            WHERE excluded.last_seen > readstat_books.last_seen
-              OR excluded.completed > readstat_books.completed
-              OR IFNULL(excluded.npage,0) > IFNULL(readstat_books.npage,0)
-              OR (excluded.completed_ts > 0 AND (readstat_books.completed_ts = 0 OR excluded.completed_ts < readstat_books.completed_ts))
+              OR (excluded.last_seen = readstat_books.last_seen AND excluded.cpage IS NOT NULL AND IFNULL(excluded.cpage,0) > IFNULL(readstat_books.cpage,0))
               OR (length(excluded.title) > 0 AND excluded.title != readstat_books.title)
               OR (length(excluded.author) > 0 AND excluded.author != readstat_books.author)
               OR (length(excluded.cover) > 0 AND excluded.cover != readstat_books.cover)`
         )
         .bind(
           fh,
-          String(b.title ?? ""),
-          String(b.author ?? ""),
-          String(b.cover ?? ""),
-          b.cpage === null || b.cpage === undefined ? null : Number(b.cpage),
-          b.npage === null || b.npage === undefined ? null : Number(b.npage),
+          asStr(b.title),
+          asStr(b.author),
+          asStr(b.cover),
+          asOptInt(b.cpage),
+          asOptInt(b.npage),
           b.completed ? 1 : 0,
-          Number(b.completed_ts || 0),
-          Number(b.last_seen || 0),
+          asNonNegInt(b.completed_ts, 0),
+          asNonNegInt(b.last_seen, 0),
           now
         )
     );
   }
 
+  await flushBatch(db, stmts);
+
   for (const r of retItems) {
     const oldH = normHash(r?.old_hash || r?.old);
     const rawNewH = normHash(r?.new_hash || r?.new);
-    const ts = Number(r?.ts || 0);
+    const ts = asNonNegInt(r?.ts, 0);
     if (!isValidHash(oldH) || !isValidHash(rawNewH) || oldH === rawNewH) continue;
     const newH = resolveHash(retMap, rawNewH);
     if (oldH === newH) continue;
 
-    if (stmts.length + 10 > BATCH_CHUNK) {
-      await flushBatch(db, stmts);
-    }
-
-    await pushBatchStmt(
-      db,
-      stmts,
+    await db.batch([
       db
         .prepare(
           `INSERT INTO retired_hashes(old_hash, new_hash, ts, updated_at)
@@ -547,11 +567,7 @@ async function handlePostReadstat(request, db) {
              updated_at = excluded.updated_at
            WHERE excluded.ts >= retired_hashes.ts`
         )
-        .bind(oldH, newH, ts, now)
-    );
-    await pushBatchStmt(
-      db,
-      stmts,
+        .bind(oldH, newH, ts, now),
       db
         .prepare(
           `UPDATE retired_hashes SET
@@ -559,11 +575,7 @@ async function handlePostReadstat(request, db) {
              updated_at = MAX(?4, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM retired_hashes))
            WHERE new_hash = ?2 AND old_hash != ?1`
         )
-        .bind(newH, oldH, ts, now)
-    );
-    await pushBatchStmt(
-      db,
-      stmts,
+        .bind(newH, oldH, ts, now),
       db
         .prepare(
           `INSERT INTO readstat_sessions(
@@ -583,12 +595,8 @@ async function handlePostReadstat(request, db) {
              pages_read     = MAX(readstat_sessions.pages_read, excluded.pages_read),
              updated_at     = excluded.updated_at`
         )
-        .bind(oldH, newH, now)
-    );
-    await pushBatchStmt(db, stmts, db.prepare("DELETE FROM readstat_sessions WHERE fast_hash = ?1").bind(oldH));
-    await pushBatchStmt(
-      db,
-      stmts,
+        .bind(oldH, newH, now),
+      db.prepare("DELETE FROM readstat_sessions WHERE fast_hash = ?1").bind(oldH),
       db
         .prepare(
           `INSERT INTO readstat_books(
@@ -605,23 +613,19 @@ async function handlePostReadstat(request, db) {
              cover        = CASE WHEN length(readstat_books.cover) > 0 THEN readstat_books.cover ELSE excluded.cover END,
              cpage        = CASE
                WHEN excluded.last_seen > readstat_books.last_seen
-                 OR (excluded.last_seen = readstat_books.last_seen AND IFNULL(excluded.cpage, 0) > IFNULL(readstat_books.cpage, 0))
+                 THEN COALESCE(excluded.cpage, readstat_books.cpage)
+               WHEN excluded.last_seen = readstat_books.last_seen AND excluded.cpage IS NOT NULL AND IFNULL(excluded.cpage, 0) > IFNULL(readstat_books.cpage, 0)
                  THEN excluded.cpage ELSE readstat_books.cpage END,
-             npage        = MAX(IFNULL(readstat_books.npage,0), IFNULL(excluded.npage,0)),
-             completed    = MAX(readstat_books.completed, excluded.completed),
-             completed_ts = CASE
-               WHEN readstat_books.completed_ts > 0 AND excluded.completed_ts > 0
-                 THEN MIN(readstat_books.completed_ts, excluded.completed_ts)
-               ELSE MAX(readstat_books.completed_ts, excluded.completed_ts) END,
+             npage        = CASE
+               WHEN excluded.last_seen > readstat_books.last_seen AND IFNULL(excluded.npage,0) > 0
+                 THEN excluded.npage ELSE COALESCE(readstat_books.npage, excluded.npage) END,
+             completed    = CASE WHEN excluded.last_seen > readstat_books.last_seen THEN excluded.completed ELSE readstat_books.completed END,
+             completed_ts = CASE WHEN excluded.last_seen > readstat_books.last_seen THEN excluded.completed_ts ELSE readstat_books.completed_ts END,
              last_seen    = MAX(readstat_books.last_seen, excluded.last_seen),
              updated_at   = excluded.updated_at`
         )
-        .bind(oldH, newH, now)
-    );
-    await pushBatchStmt(db, stmts, db.prepare("DELETE FROM readstat_books WHERE fast_hash = ?1").bind(oldH));
-    await pushBatchStmt(
-      db,
-      stmts,
+        .bind(oldH, newH, now),
+      db.prepare("DELETE FROM readstat_books WHERE fast_hash = ?1").bind(oldH),
       db
         .prepare(
           `INSERT INTO explorer_state(
@@ -648,12 +652,8 @@ async function handlePostReadstat(request, db) {
                  THEN excluded.first_finished_ts ELSE explorer_state.first_finished_ts END,
              updated_at = excluded.updated_at`
         )
-        .bind(oldH, newH, now)
-    );
-    await pushBatchStmt(db, stmts, db.prepare("DELETE FROM explorer_state WHERE fast_hash = ?1").bind(oldH));
-    await pushBatchStmt(
-      db,
-      stmts,
+        .bind(oldH, newH, now),
+      db.prepare("DELETE FROM explorer_state WHERE fast_hash = ?1").bind(oldH),
       db
         .prepare(
           `INSERT INTO collections(fast_hash, name, is_deleted, ts, updated_at)
@@ -666,17 +666,24 @@ async function handlePostReadstat(request, db) {
              updated_at = excluded.updated_at
            WHERE excluded.ts > collections.ts`
         )
-        .bind(oldH, newH, now)
-    );
-    await pushBatchStmt(db, stmts, db.prepare("DELETE FROM collections WHERE fast_hash = ?1").bind(oldH));
+        .bind(oldH, newH, now),
+      db.prepare("DELETE FROM collections WHERE fast_hash = ?1").bind(oldH),
+    ]);
   }
 
-  await flushBatch(db, stmts);
+  const [sessionsCursor, booksCursor, retiredCursor] = await Promise.all([
+    getMaxUpdated(db, "readstat_sessions"),
+    getMaxUpdated(db, "readstat_books"),
+    getMaxUpdated(db, "retired_hashes"),
+  ]);
   return json({
     ok: true,
     sessions_received: sessItems.length,
     books_received: bookItems.length,
     retired_received: retItems.length,
+    sessions_cursor: sessionsCursor,
+    books_cursor: booksCursor,
+    retired_cursor: retiredCursor,
   });
 }
 
