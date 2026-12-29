@@ -805,14 +805,6 @@ static void load_app_fonts() {
     f_label = OpenFont("LiberationSans-Bold", 31, 1);
 }
 
-static void on_gdrive_progress(int pct, const char *step) {
-    static int s_last_pct = -1;
-    if (pct <= 0 || pct >= 100 || s_last_pct < 0 || pct < s_last_pct || pct - s_last_pct >= 10) {
-        s_last_pct = (pct >= 100) ? -1 : pct;
-        UpdateProgressbar(step ? step : "Downloading...", pct);
-    }
-}
-
 static volatile int g_sync_cancelled = 0;
 static bool g_sync_in_progress = false;
 
@@ -955,6 +947,7 @@ struct DlWorkerState {
     bool thread_started = false;
     bool done = false;
     bool is_cover = false;
+    bool is_update = false;
     int book_idx = -1;
     long long book_id = 0;
     std::string target_hash;
@@ -1054,22 +1047,25 @@ static void poll_dl_worker() {
     if (!g_dl_in_progress) return;
     bool done = false;
     bool is_cover = false;
+    bool is_update = false;
     int idx = -1;
     long long bid = 0;
     int rc = -1;
     int pct = 0;
-    std::string detail, out_p;
+    std::string detail, out_p, target_hash;
     char msg[128] = "";
 
     pthread_mutex_lock(&g_dl_worker.mu);
     done = g_dl_worker.done;
     is_cover = g_dl_worker.is_cover;
+    is_update = g_dl_worker.is_update;
     idx = g_dl_worker.book_idx;
     bid = g_dl_worker.book_id;
     rc = g_dl_worker.rc;
     pct = g_dl_worker.pct;
     detail = g_dl_worker.detail;
     out_p = g_dl_worker.out_path;
+    target_hash = g_dl_worker.target_hash;
     std::snprintf(msg, sizeof(msg), "%s", g_dl_worker.msg);
     pthread_mutex_unlock(&g_dl_worker.mu);
 
@@ -1114,7 +1110,7 @@ static void poll_dl_worker() {
     if (rc == 0 && idx >= 0 && idx < static_cast<int>(all_books.size()) && all_books[idx].id == bid) {
         BookItem &b = all_books[idx];
         out_p = fix_downloaded_book_extension(out_p);
-        std::string real_hash = compute_fast_hash_hex(out_p, b.fast_hash);
+        std::string real_hash = compute_fast_hash_hex(out_p, is_update ? target_hash : b.fast_hash);
         if (bs_register_local_book_file(MYLIB_EXPLORER_DB, b.id, real_hash.c_str(), out_p.c_str()) != 0) {
             draw_ui();
             Message(ICON_ERROR, "Database Error", "Could not register downloaded book.", 3500);
@@ -1129,18 +1125,66 @@ static void poll_dl_worker() {
         }
         b.full_path = out_p;
         b.is_local = 1;
-        draw_ui();
-        OpenBook(out_p.c_str(), "", 0);
+        if (is_update) {
+            reload_db_views();
+            check_db_changed();
+            draw_ui();
+        } else {
+            draw_ui();
+            OpenBook(out_p.c_str(), "", 0);
+        }
     } else {
         draw_ui();
         if (msg[0]) {
-            Message(ICON_ERROR, "Download Failed", msg, 3500);
+            Message(ICON_ERROR, is_update ? "Update Failed" : "Download Failed", msg, 3500);
         }
     }
 }
 
-static void on_dl_pb_cancel() {
+static void on_dl_pb_cancel(int button) {
+    (void)button;
     __atomic_store_n(&g_dl_cancel_flag, 1, __ATOMIC_RELEASE);
+}
+
+static void start_book_download_async(int idx, const char *target_hash,
+                                      const char *dlg_title, const char *init_msg,
+                                      bool is_update) {
+    if (g_dl_in_progress || g_sync_in_progress || g_update_in_progress) return;
+    if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
+    if (!require_network()) {
+        draw_ui();
+        return;
+    }
+    BookItem &b = all_books[idx];
+    std::string out_p = safe_local_book_path(b);
+    __atomic_store_n(&g_dl_cancel_flag, 0, __ATOMIC_RELEASE);
+    bs_db_fix_set_cancel_flag(&g_dl_cancel_flag);
+    pthread_mutex_lock(&g_dl_worker.mu);
+    g_dl_worker.done = false;
+    g_dl_worker.is_cover = false;
+    g_dl_worker.is_update = is_update;
+    g_dl_worker.book_idx = idx;
+    g_dl_worker.book_id = b.id;
+    g_dl_worker.target_hash = (target_hash && *target_hash) ? target_hash : b.fast_hash;
+    g_dl_worker.title = b.title;
+    g_dl_worker.out_path = out_p;
+    g_dl_worker.rc = -1;
+    g_dl_worker.pct = 0;
+    g_dl_worker.detail = init_msg ? init_msg : "Connecting to Google Drive...";
+    g_dl_worker.msg[0] = '\0';
+    pthread_mutex_unlock(&g_dl_worker.mu);
+
+    g_dl_in_progress = true;
+    OpenProgressbar(ICON_INFORMATION, dlg_title, init_msg ? init_msg : "Connecting to Google Drive...", 0, on_dl_pb_cancel);
+    if (pthread_create(&g_dl_worker.thread, nullptr, dl_worker_thread_fn, nullptr) == 0) {
+        g_dl_worker.thread_started = true;
+        SetHardTimer("dl_poll", poll_dl_worker, 150);
+    } else {
+        g_dl_in_progress = false;
+        bs_db_fix_set_cancel_flag(nullptr);
+        CloseProgressbar();
+        Message(ICON_ERROR, is_update ? "Update Failed" : "Download Failed", "Could not start download thread", 3000);
+    }
 }
 
 static void open_book_idx(int idx) {
@@ -1167,39 +1211,8 @@ static void open_book_idx(int idx) {
         "File is not on this device.\nDownload from Google Drive?",
         "Download", "Cancel", nullptr);
     if (choice != 1) return;
-    if (!require_network()) {
-        draw_ui();
-        return;
-    }
-
-    std::string out_p = safe_local_book_path(b);
-    __atomic_store_n(&g_dl_cancel_flag, 0, __ATOMIC_RELEASE);
-    bs_db_fix_set_cancel_flag(&g_dl_cancel_flag);
-    pthread_mutex_lock(&g_dl_worker.mu);
-    g_dl_worker.done = false;
-    g_dl_worker.is_cover = false;
-    g_dl_worker.book_idx = idx;
-    g_dl_worker.book_id = b.id;
-    g_dl_worker.target_hash = b.fast_hash;
-    g_dl_worker.title = b.title;
-    g_dl_worker.out_path = out_p;
-    g_dl_worker.rc = -1;
-    g_dl_worker.pct = 0;
-    g_dl_worker.detail = "Connecting to Google Drive...";
-    g_dl_worker.msg[0] = '\0';
-    pthread_mutex_unlock(&g_dl_worker.mu);
-
-    g_dl_in_progress = true;
-    OpenProgressbar(ICON_INFORMATION, "DOWNLOAD BOOK", "Connecting to Google Drive...", 0, on_dl_pb_cancel);
-    if (pthread_create(&g_dl_worker.thread, nullptr, dl_worker_thread_fn, nullptr) == 0) {
-        g_dl_worker.thread_started = true;
-        SetHardTimer("dl_poll", poll_dl_worker, 150);
-    } else {
-        g_dl_in_progress = false;
-        bs_db_fix_set_cancel_flag(nullptr);
-        CloseProgressbar();
-        Message(ICON_ERROR, "Download Failed", "Could not start download thread", 3000);
-    }
+    start_book_download_async(idx, b.fast_hash.c_str(), "DOWNLOAD BOOK",
+                              "Connecting to Google Drive...", false);
 }
 
 static void run_cover_download_action() {
@@ -2007,27 +2020,8 @@ static int main_handler(int type, int par1, int par2) {
                     selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()) &&
                     !all_books[selected_book_idx].pending_fast_hash.empty()) {
                     BookItem &bk = all_books[selected_book_idx];
-                    std::string out_p;
-                    char msg[128] = "";
-                    if (download_book_with_native_progress(
-                            bk, bk.pending_fast_hash.c_str(), "UPDATE BOOK",
-                            "Updating book from Google Drive...", out_p, msg, sizeof(msg))) {
-                        out_p = fix_downloaded_book_extension(out_p);
-                        std::string real_hash = compute_fast_hash_hex(out_p, bk.pending_fast_hash);
-                        bs_register_local_book_file(MYLIB_EXPLORER_DB, bk.id,
-                                                    real_hash.c_str(), out_p.c_str());
-                        bs_apply_book_file_update(MYLIB_EXPLORER_DB, bk.id,
-                                                  bk.fast_hash.c_str(),
-                                                  real_hash.c_str());
-                        reload_db_views();
-                        check_db_changed();
-                        draw_ui();
-                    } else {
-                        draw_ui();
-                        if (msg[0]) {
-                            Message(ICON_ERROR, "Update Failed", msg, 3500);
-                        }
-                    }
+                    start_book_download_async(selected_book_idx, bk.pending_fast_hash.c_str(),
+                                              "UPDATE BOOK", "Updating book from Google Drive...", true);
                 } else if (is_long) {
                     open_native_cover_menu(par1, par2);
                 } else {
