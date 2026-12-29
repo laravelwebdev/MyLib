@@ -162,6 +162,26 @@ async function getMaxUpdated(db, table) {
 
 /* ── /sync/books & /admin/books ──────────────────────────────────────────── */
 
+function hasOwn(obj, key) {
+  return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+async function resolveAdminBookRow(db, rawKey) {
+  const key = String(rawKey || "").trim();
+  if (!key) return null;
+  if (isValidHash(normHash(key))) {
+    const byHash = await db
+      .prepare("SELECT * FROM books WHERE fast_hash = ?1 LIMIT 1")
+      .bind(normHash(key))
+      .first();
+    if (byHash) return byHash;
+  }
+  return await db
+    .prepare("SELECT * FROM books WHERE glib_book_id = ?1 LIMIT 1")
+    .bind(key)
+    .first();
+}
+
 async function handleUpsertBooks(request, db) {
   const body = await readJsonBody(request);
   const list = Array.isArray(body) ? body : Array.isArray(body?.items) ? body.items : [body];
@@ -172,12 +192,60 @@ async function handleUpsertBooks(request, db) {
   for (const b of list) {
     const fh = normHash(b?.fast_hash || b?.pb_fast_hash);
     if (!isValidHash(fh)) continue;
+    const prevFh = normHash(b?.prev_fast_hash);
+    const gid = hasOwn(b, "glib_book_id") ? asStr(b.glib_book_id).trim() : null;
+
+    if (prevFh && prevFh !== fh && isValidHash(prevFh)) {
+      await flushBatch(db, stmts);
+      const existingNew = await db
+        .prepare("SELECT fast_hash FROM books WHERE fast_hash = ?1 LIMIT 1")
+        .bind(fh)
+        .first();
+      if (!existingNew) {
+        await db
+          .prepare(
+            "UPDATE books SET fast_hash = ?2, updated_at = MAX(?3, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books)) WHERE fast_hash = ?1"
+          )
+          .bind(prevFh, fh, now)
+          .run();
+      }
+    } else if (gid) {
+      const existingByGid = await db
+        .prepare("SELECT fast_hash FROM books WHERE glib_book_id = ?1 AND fast_hash != ?2 LIMIT 1")
+        .bind(gid, fh)
+        .first();
+      if (existingByGid) {
+        await flushBatch(db, stmts);
+        const existingNew = await db
+          .prepare("SELECT fast_hash FROM books WHERE fast_hash = ?1 LIMIT 1")
+          .bind(fh)
+          .first();
+        if (!existingNew) {
+          await db
+            .prepare(
+              "UPDATE books SET fast_hash = ?2, updated_at = MAX(?3, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books)) WHERE fast_hash = ?1"
+            )
+            .bind(existingByGid.fast_hash, fh, now)
+            .run();
+        }
+      }
+    }
+
     const numVal =
       b.numinseries === null || b.numinseries === undefined || b.numinseries === ""
         ? null
         : Number(b.numinseries);
-    const hasDel = Object.prototype.hasOwnProperty.call(b || {}, "is_deleted");
+    const hasDel = hasOwn(b, "is_deleted");
     const delVal = hasDel ? (b.is_deleted ? 1 : 0) : null;
+    const langVal = hasOwn(b, "language") ? asStr(b.language) : null;
+    const pubDateVal = hasOwn(b, "publish_date") ? asStr(b.publish_date) : null;
+    const publisherVal = hasOwn(b, "publisher") ? asStr(b.publisher) : null;
+    const brandIdVal = hasOwn(b, "brand_id") ? asOptInt(b.brand_id) : undefined;
+    const hasBrandId = brandIdVal !== undefined ? 1 : 0;
+    const editionVal = hasOwn(b, "edition_code") ? asStr(b.edition_code) : null;
+    const catSlugVal = hasOwn(b, "category_slug") ? asStr(b.category_slug) : null;
+    const addedAtVal = hasOwn(b, "added_at") ? asStr(b.added_at) : null;
+
     await pushBatchStmt(
       db,
       stmts,
@@ -185,10 +253,14 @@ async function handleUpsertBooks(request, db) {
         .prepare(
           `INSERT INTO books(
              fast_hash, title, author, series, numinseries, genre,
-             description, cover_image, drive_file_id, ext, filename, is_deleted, updated_at
+             description, cover_image, drive_file_id, ext, filename,
+             glib_book_id, language, publish_date, publisher, brand_id,
+             edition_code, category_slug, added_at, is_deleted, updated_at
            ) VALUES(
-             ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,IFNULL(?12, 0),
-             MAX(?13, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books))
+             ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,
+             IFNULL(?12,''), IFNULL(?13,''), IFNULL(?14,''), IFNULL(?15,''), ?16,
+             IFNULL(?18,''), IFNULL(?19,''), IFNULL(?20,''), IFNULL(?21, 0),
+             MAX(?22, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books))
            )
            ON CONFLICT(fast_hash) DO UPDATE SET
              title         = excluded.title,
@@ -201,7 +273,15 @@ async function handleUpsertBooks(request, db) {
              drive_file_id = excluded.drive_file_id,
              ext           = excluded.ext,
              filename      = excluded.filename,
-             is_deleted    = COALESCE(?12, books.is_deleted),
+             glib_book_id  = COALESCE(?12, books.glib_book_id),
+             language      = COALESCE(?13, books.language),
+             publish_date  = COALESCE(?14, books.publish_date),
+             publisher     = COALESCE(?15, books.publisher),
+             brand_id      = CASE WHEN ?17 = 1 THEN ?16 ELSE books.brand_id END,
+             edition_code  = COALESCE(?18, books.edition_code),
+             category_slug = COALESCE(?19, books.category_slug),
+             added_at      = COALESCE(NULLIF(?20,''), NULLIF(books.added_at,''), ''),
+             is_deleted    = COALESCE(?21, books.is_deleted),
              updated_at    = excluded.updated_at
            WHERE books.title         IS NOT excluded.title
               OR books.author        IS NOT excluded.author
@@ -213,7 +293,14 @@ async function handleUpsertBooks(request, db) {
               OR books.drive_file_id IS NOT excluded.drive_file_id
               OR books.ext           IS NOT excluded.ext
               OR books.filename      IS NOT excluded.filename
-              OR (?12 IS NOT NULL AND books.is_deleted IS NOT ?12)`
+              OR (?12 IS NOT NULL AND books.glib_book_id  IS NOT ?12)
+              OR (?13 IS NOT NULL AND books.language      IS NOT ?13)
+              OR (?14 IS NOT NULL AND books.publish_date  IS NOT ?14)
+              OR (?15 IS NOT NULL AND books.publisher     IS NOT ?15)
+              OR (?17 = 1         AND books.brand_id      IS NOT ?16)
+              OR (?18 IS NOT NULL AND books.edition_code  IS NOT ?18)
+              OR (?19 IS NOT NULL AND books.category_slug IS NOT ?19)
+              OR (?21 IS NOT NULL AND books.is_deleted    IS NOT ?21)`
         )
         .bind(
           fh,
@@ -227,6 +314,15 @@ async function handleUpsertBooks(request, db) {
           asStr(b.drive_file_id),
           asStr(b.ext),
           asStr(b.filename),
+          gid,
+          langVal,
+          pubDateVal,
+          publisherVal,
+          hasBrandId ? brandIdVal : null,
+          hasBrandId,
+          editionVal,
+          catSlugVal,
+          addedAtVal,
           delVal,
           now
         )
@@ -239,11 +335,18 @@ async function handleUpsertBooks(request, db) {
   return json({ ok: true, accepted, cursor });
 }
 
+async function handleGetAdminBook(db, rawKey) {
+  const existing = await resolveAdminBookRow(db, rawKey);
+  if (!existing || Number(existing.is_deleted) === 1) {
+    return json({ error: "not found" }, 404);
+  }
+  return json({ ok: true, item: existing });
+}
+
 async function handlePatchBook(request, db, rawHash) {
-  const fh = normHash(rawHash);
-  if (!isValidHash(fh)) return json({ error: "invalid fast_hash" }, 400);
-  const existing = await db.prepare("SELECT * FROM books WHERE fast_hash = ?1").bind(fh).first();
+  const existing = await resolveAdminBookRow(db, rawHash);
   if (!existing) return json({ error: "not found" }, 404);
+  const fh = existing.fast_hash;
 
   const patch = await readJsonBody(request);
   const now = Date.now();
@@ -253,6 +356,7 @@ async function handlePatchBook(request, db, rawHash) {
         ? null
         : Number(patch.numinseries)
       : existing.numinseries;
+  const brandVal = "brand_id" in patch ? asOptInt(patch.brand_id) : existing.brand_id;
 
   const res = await db.batch([
     db
@@ -261,7 +365,9 @@ async function handlePatchBook(request, db, rawHash) {
            title = ?2, author = ?3, series = ?4, numinseries = ?5, genre = ?6,
            description = ?7, cover_image = ?8, drive_file_id = ?9,
            ext = ?10, filename = ?11, is_deleted = ?12,
-           updated_at = MAX(?13, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books))
+           glib_book_id = ?13, language = ?14, publish_date = ?15, publisher = ?16,
+           brand_id = ?17, edition_code = ?18, category_slug = ?19, added_at = ?20,
+           updated_at = MAX(?21, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books))
          WHERE fast_hash = ?1
            AND (title         IS NOT ?2
              OR author        IS NOT ?3
@@ -273,21 +379,37 @@ async function handlePatchBook(request, db, rawHash) {
              OR drive_file_id IS NOT ?9
              OR ext           IS NOT ?10
              OR filename      IS NOT ?11
-             OR is_deleted    IS NOT ?12)`
+             OR is_deleted    IS NOT ?12
+             OR glib_book_id  IS NOT ?13
+             OR language      IS NOT ?14
+             OR publish_date  IS NOT ?15
+             OR publisher     IS NOT ?16
+             OR brand_id      IS NOT ?17
+             OR edition_code  IS NOT ?18
+             OR category_slug IS NOT ?19
+             OR added_at      IS NOT ?20)`
       )
       .bind(
         fh,
-        String(patch.title ?? existing.title),
-        String(patch.author ?? existing.author),
-        String(patch.series ?? existing.series),
+        asStr(patch.title ?? existing.title),
+        asStr(patch.author ?? existing.author),
+        asStr(patch.series ?? existing.series),
         Number.isFinite(numVal) ? numVal : null,
-        String(patch.genre ?? existing.genre),
-        String(patch.description ?? existing.description),
-        String(patch.cover_image ?? existing.cover_image),
-        String(patch.drive_file_id ?? existing.drive_file_id),
-        String(patch.ext ?? existing.ext),
-        String(patch.filename ?? existing.filename),
+        asStr(patch.genre ?? existing.genre),
+        asStr(patch.description ?? existing.description),
+        asStr(patch.cover_image ?? existing.cover_image),
+        asStr(patch.drive_file_id ?? existing.drive_file_id),
+        asStr(patch.ext ?? existing.ext),
+        asStr(patch.filename ?? existing.filename),
         "is_deleted" in patch ? (patch.is_deleted ? 1 : 0) : existing.is_deleted,
+        asStr(patch.glib_book_id ?? existing.glib_book_id),
+        asStr(patch.language ?? existing.language),
+        asStr(patch.publish_date ?? existing.publish_date),
+        asStr(patch.publisher ?? existing.publisher),
+        brandVal,
+        asStr(patch.edition_code ?? existing.edition_code),
+        asStr(patch.category_slug ?? existing.category_slug),
+        asStr(patch.added_at ?? existing.added_at),
         now
       ),
     db.prepare("SELECT updated_at FROM books WHERE fast_hash = ?1").bind(fh),
@@ -298,13 +420,9 @@ async function handlePatchBook(request, db, rawHash) {
 }
 
 async function handleDeleteBook(db, rawHash) {
-  const fh = normHash(rawHash);
-  if (!isValidHash(fh)) return json({ error: "invalid fast_hash" }, 400);
-  const existing = await db
-    .prepare("SELECT is_deleted, updated_at FROM books WHERE fast_hash = ?1")
-    .bind(fh)
-    .first();
+  const existing = await resolveAdminBookRow(db, rawHash);
   if (!existing) return json({ error: "not found" }, 404);
+  const fh = existing.fast_hash;
   if (Number(existing.is_deleted) === 1) {
     return json({ ok: true, fast_hash: fh, updated_at: Number(existing.updated_at) });
   }
@@ -321,6 +439,50 @@ async function handleDeleteBook(db, rawHash) {
   ]);
   const updatedAt = Number(res[1]?.results?.[0]?.updated_at || existing.updated_at);
   return json({ ok: true, fast_hash: fh, updated_at: updatedAt });
+}
+
+/* ── /accounts (glib multi-account store) ────────────────────────────────── */
+
+async function handleListAccounts(db) {
+  const { results } = await db
+    .prepare("SELECT email, password, device_id, kindle_email, updated_at FROM accounts ORDER BY email ASC")
+    .all();
+  return json({ ok: true, items: results || [] });
+}
+
+async function handleUpsertAccount(request, db) {
+  const body = await readJsonBody(request);
+  const email = asStr(body?.email).trim();
+  const password = asStr(body?.password);
+  const deviceId = asStr(body?.device_id).trim();
+  if (!email || !password || !deviceId) {
+    return json({ error: "email, password, and device_id are required" }, 400);
+  }
+  const hasKindle = hasOwn(body, "kindle_email");
+  const kindleEmail = hasKindle ? asStr(body.kindle_email).trim() : null;
+  const now = Date.now();
+
+  await db
+    .prepare(
+      `INSERT INTO accounts(email, password, device_id, kindle_email, updated_at)
+       VALUES(?1, ?2, ?3, IFNULL(?4, ''), ?5)
+       ON CONFLICT(email) DO UPDATE SET
+         password     = excluded.password,
+         device_id    = excluded.device_id,
+         kindle_email = COALESCE(?4, accounts.kindle_email),
+         updated_at   = excluded.updated_at`
+    )
+    .bind(email, password, deviceId, kindleEmail, now)
+    .run();
+
+  return json({ ok: true, email, updated_at: now });
+}
+
+async function handleDeleteAccount(db, rawEmail) {
+  const email = decodeURIComponent(String(rawEmail || "")).trim();
+  if (!email) return json({ error: "invalid email" }, 400);
+  await db.prepare("DELETE FROM accounts WHERE email = ?1").bind(email).run();
+  return json({ ok: true, email });
 }
 
 /* ── /sync/state (pos, fav, fin, collections) ────────────────────────────── */
@@ -740,10 +902,24 @@ export default {
         return await handleUpsertBooks(request, env.DB);
       }
 
-      const bookMatch = path.match(/^\/admin\/books\/([0-9a-fA-F]{32})$/);
+      const bookMatch = path.match(/^\/admin\/books\/([^/]+)$/);
       if (bookMatch) {
-        if (request.method === "PATCH") return await handlePatchBook(request, env.DB, bookMatch[1]);
-        if (request.method === "DELETE") return await handleDeleteBook(env.DB, bookMatch[1]);
+        const key = decodeURIComponent(bookMatch[1]);
+        if (request.method === "GET") return await handleGetAdminBook(env.DB, key);
+        if (request.method === "PATCH") return await handlePatchBook(request, env.DB, key);
+        if (request.method === "DELETE") return await handleDeleteBook(env.DB, key);
+      }
+
+      if (path === "/accounts") {
+        if (request.method === "GET") return await handleListAccounts(env.DB);
+        if (request.method === "POST" || request.method === "PUT") {
+          return await handleUpsertAccount(request, env.DB);
+        }
+      }
+
+      const accountMatch = path.match(/^\/accounts\/([^/]+)$/);
+      if (accountMatch && request.method === "DELETE") {
+        return await handleDeleteAccount(env.DB, accountMatch[1]);
       }
 
       if (path === "/sync/state" && request.method === "GET") {

@@ -10,10 +10,27 @@ CREATE TABLE IF NOT EXISTS books (
   drive_file_id TEXT NOT NULL DEFAULT '',
   ext           TEXT NOT NULL DEFAULT '',
   filename      TEXT NOT NULL DEFAULT '',
+  glib_book_id  TEXT NOT NULL DEFAULT '',
+  language      TEXT NOT NULL DEFAULT '',
+  publish_date  TEXT NOT NULL DEFAULT '',
+  publisher     TEXT NOT NULL DEFAULT '',
+  brand_id      INTEGER,
+  edition_code  TEXT NOT NULL DEFAULT '',
+  category_slug TEXT NOT NULL DEFAULT '',
+  added_at      TEXT NOT NULL DEFAULT '',
   is_deleted    INTEGER NOT NULL DEFAULT 0,
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_books_updated ON books(updated_at);
+CREATE INDEX IF NOT EXISTS idx_books_glib_id ON books(glib_book_id);
+
+CREATE TABLE IF NOT EXISTS accounts (
+  email        TEXT PRIMARY KEY,
+  password     TEXT NOT NULL,
+  device_id    TEXT NOT NULL,
+  kindle_email TEXT NOT NULL DEFAULT '',
+  updated_at   INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS explorer_state (
   fast_hash         TEXT PRIMARY KEY,

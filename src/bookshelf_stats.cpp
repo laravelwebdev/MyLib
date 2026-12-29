@@ -1111,17 +1111,28 @@ static void poll_dl_worker() {
         BookItem &b = all_books[idx];
         out_p = fix_downloaded_book_extension(out_p);
         std::string real_hash = compute_fast_hash_hex(out_p, is_update ? target_hash : b.fast_hash);
+        if (is_update && !target_hash.empty() && trim_lower(real_hash) != trim_lower(target_hash)) {
+            draw_ui();
+            Message(ICON_ERROR, "Update Mismatch",
+                    "Downloaded file does not match synced book version. Run Sync Book Metadata and retry.", 4000);
+            return;
+        }
         if (bs_register_local_book_file(MYLIB_EXPLORER_DB, b.id, real_hash.c_str(), out_p.c_str()) != 0) {
             draw_ui();
             Message(ICON_ERROR, "Database Error", "Could not register downloaded book.", 3500);
             return;
         }
-        if (!real_hash.empty() && real_hash != b.fast_hash) {
-            if (bs_apply_book_file_update(MYLIB_EXPLORER_DB, b.id, b.fast_hash.c_str(), real_hash.c_str()) == 0) {
-                if (!b.fast_hash.empty()) g_book_hash_map.erase(trim_lower(b.fast_hash));
-                b.fast_hash = real_hash;
-                g_book_hash_map[trim_lower(b.fast_hash)] = idx;
+        if (is_update || (!real_hash.empty() && trim_lower(real_hash) != trim_lower(b.fast_hash))) {
+            if (bs_apply_book_file_update(MYLIB_EXPLORER_DB, b.id, b.fast_hash.c_str(), real_hash.c_str()) != 0) {
+                reload_db_views();
+                draw_ui();
+                Message(ICON_ERROR, "Database Error", "Could not apply book file update.", 3500);
+                return;
             }
+            if (!b.fast_hash.empty()) g_book_hash_map.erase(trim_lower(b.fast_hash));
+            b.fast_hash = real_hash;
+            b.pending_fast_hash.clear();
+            g_book_hash_map[trim_lower(b.fast_hash)] = idx;
         }
         b.full_path = out_p;
         b.is_local = 1;

@@ -67,7 +67,9 @@ def main():
     print("Fetching Redis HGETALL books (may take ~1-2 min)...")
     raw_books = redis_cmd(["HGETALL", "books"]) or []
     books = []
+    skipped_no_hash = 0
     for i in range(0, len(raw_books), 2):
+        raw_key = str(raw_books[i] or "").strip()
         try:
             obj = json.loads(raw_books[i + 1])
         except Exception:
@@ -79,12 +81,18 @@ def main():
             or ""
         ).strip().lower()
         if len(fh) != 32:
+            skipped_no_hash += 1
             continue
         meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else obj
-        fname = obj.get("filename") or raw_books[i]
+        fname = obj.get("filename") or raw_key
         ext = (meta.get("format") or meta.get("ext") or "").strip().lower()
         if not ext and "." in fname:
             ext = fname.rsplit(".", 1)[-1].strip().lower()
+        raw_brand = meta.get("brandId") if meta.get("brandId") is not None else obj.get("brand_id")
+        try:
+            brand_id = int(raw_brand) if raw_brand not in (None, "") else None
+        except Exception:
+            brand_id = None
         books.append({
             "fast_hash": fh,
             "title": meta.get("title") or obj.get("title") or "",
@@ -105,12 +113,56 @@ def main():
             "drive_file_id": obj.get("driveFileId") or obj.get("drive_file_id") or "",
             "ext": ext,
             "filename": fname,
+            "glib_book_id": str(obj.get("bookId") or meta.get("id") or raw_key or "").strip(),
+            "language": str(meta.get("language") or obj.get("language") or "").strip(),
+            "publish_date": str(meta.get("publishDate") or obj.get("publish_date") or "").strip(),
+            "publisher": str(meta.get("publisher") or obj.get("publisher") or "").strip(),
+            "brand_id": brand_id,
+            "edition_code": str(meta.get("editionCode") or obj.get("edition_code") or "").strip(),
+            "category_slug": str(meta.get("categorySlug") or obj.get("category_slug") or "").strip(),
+            "added_at": str(obj.get("addedAt") or obj.get("added_at") or "").strip(),
             "is_deleted": 0,
         })
-    print(f"Uploading {len(books)} books...")
+    print(f"Uploading {len(books)} books (skipped without fast_hash: {skipped_no_hash})...")
     for batch in chunked(books, 100):
         res = worker_post("/admin/books", {"items": batch})
         print("  /admin/books ->", res)
+
+    # 1b. Migrate glib accounts
+    print("Fetching Redis HGETALL accounts...")
+    raw_accounts = redis_cmd(["HGETALL", "accounts"]) or []
+    acc_ok = 0
+    acc_skip = 0
+    for i in range(0, len(raw_accounts), 2):
+        raw_email = str(raw_accounts[i] or "").strip()
+        try:
+            acc = json.loads(raw_accounts[i + 1]) if isinstance(raw_accounts[i + 1], str) else raw_accounts[i + 1]
+        except Exception:
+            acc_skip += 1
+            continue
+        if not isinstance(acc, dict):
+            acc_skip += 1
+            continue
+        email = str(acc.get("email") or raw_email).strip()
+        password = str(acc.get("password") or "")
+        device_id = str(acc.get("device_id") or "").strip()
+        kindle_email = str(acc.get("kindle_email") or "").strip()
+        if not email or not password or not device_id:
+            acc_skip += 1
+            continue
+        res = worker_post("/accounts", {
+            "email": email,
+            "password": password,
+            "device_id": device_id,
+            "kindle_email": kindle_email,
+        })
+        print(f"  /accounts ({email}) ->", res)
+        acc_ok += 1
+    print(f"Uploaded {acc_ok} accounts (skipped: {acc_skip}).")
+
+    if "--glib-only" in sys.argv[1:]:
+        print("GLIB-ONLY MIGRATION COMPLETE (skipped explorer_state & readstat).")
+        return
 
     # 2. Migrate explorer state (pos, fav, col, fin)
     raw_state = redis_cmd(["GET", "mylib:explorer:state"])

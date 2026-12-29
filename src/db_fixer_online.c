@@ -70,6 +70,7 @@ typedef struct {
     double numinseries;
     char *category;
     char *description;
+    int has_local;
     int touched_genre;
     int deleted;
 } db_book_row;
@@ -515,7 +516,7 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     sqlite3_stmt *sel = NULL;
     const char *sel_sql =
         "SELECT f.filename, b.id, b.title, b.author, b.series, b.numinseries,"
-        " IFNULL(b.description,'')"
+        " IFNULL(b.description,''), IFNULL(f.storageid, 1)"
         " FROM files f JOIN books_impl b ON b.id = f.book_id"
         " ORDER BY b.id";
     if (sqlite3_prepare_v2(db, sel_sql, -1, &sel, NULL) != SQLITE_OK)
@@ -523,9 +524,11 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     while (sqlite3_step(sel) == SQLITE_ROW) {
         const char *fn = (const char *)sqlite3_column_text(sel, 0);
         int64_t id = sqlite3_column_int64(sel, 1);
+        int st_id = sqlite3_column_int(sel, 7);
         size_t idx;
         if (row_count > 0 && rows[row_count - 1].id == id) {
             idx = row_count - 1;
+            if (st_id != 2) rows[idx].has_local = 1;
         } else {
             if (row_count == row_cap) {
                 size_t nc = row_cap ? row_cap * 2 : 64;
@@ -538,6 +541,7 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
             db_book_row *r = &rows[row_count];
             memset(r, 0, sizeof(*r));
             r->id = id;
+            r->has_local = (st_id != 2) ? 1 : 0;
             r->title = dup_str((const char *)sqlite3_column_text(sel, 2));
             r->author = dup_str((const char *)sqlite3_column_text(sel, 3));
             r->series = dup_str((const char *)sqlite3_column_text(sel, 4));
@@ -615,12 +619,33 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     sqlite3_stmt *fd = NULL;
     sqlite3_prepare_v2(db, "SELECT id FROM books_impl WHERE drive_file_id = ?1 LIMIT 1", -1, &fd, NULL);
     sqlite3_stmt *up_pend = NULL;
-    sqlite3_prepare_v2(db, "UPDATE books_impl SET pending_fast_hash = lower(?1) WHERE id = ?2 AND IFNULL(pending_fast_hash,'') != lower(?1)", -1, &up_pend, NULL);
+    sqlite3_prepare_v2(db,
+        "UPDATE books_impl SET pending_fast_hash = lower(?1),"
+        " drive_file_id = CASE WHEN length(IFNULL(drive_file_id,''))=0 THEN ?3 ELSE drive_file_id END"
+        " WHERE id = ?2 AND (IFNULL(pending_fast_hash,'') != lower(?1)"
+        " OR (length(?3) > 0 AND length(IFNULL(drive_file_id,'')) = 0))",
+        -1, &up_pend, NULL);
     sqlite3_stmt *up_dfid = NULL;
     sqlite3_prepare_v2(db,
         "UPDATE books_impl SET drive_file_id = ?1, pending_fast_hash = NULL"
         " WHERE id = ?2 AND (IFNULL(drive_file_id,'') != ?1 OR pending_fast_hash IS NOT NULL)",
         -1, &up_dfid, NULL);
+    sqlite3_stmt *up_clr_pend = NULL;
+    sqlite3_prepare_v2(db,
+        "UPDATE books_impl SET pending_fast_hash = NULL"
+        " WHERE id = ?1 AND pending_fast_hash IS NOT NULL",
+        -1, &up_clr_pend, NULL);
+    sqlite3_stmt *up_cloud_f = NULL;
+    sqlite3_prepare_v2(db,
+        "UPDATE files SET fast_hash = ?1,"
+        " filename = CASE WHEN length(?2) > 0 THEN ?2 ELSE filename END,"
+        " ext = CASE WHEN length(?3) > 0 THEN ?3 ELSE ext END"
+        " WHERE book_id = ?4 AND storageid = 2",
+        -1, &up_cloud_f, NULL);
+    sqlite3_stmt *del_b_hashes = NULL;
+    sqlite3_prepare_v2(db,
+        "DELETE FROM books_fast_hashes WHERE book_id = ?1",
+        -1, &del_b_hashes, NULL);
     sqlite3_stmt *ins_b = NULL;
     sqlite3_prepare_v2(db,
         "INSERT INTO books_impl(title, author, firstauthor, series, numinseries,"
@@ -633,9 +658,14 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     sqlite3_stmt *ins_h = NULL;
     sqlite3_prepare_v2(db,
         "INSERT OR IGNORE INTO books_fast_hashes(fast_hash, book_id) VALUES(?1, ?2)", -1, &ins_h, NULL);
-    sqlite3_stmt *del_cloud_f = NULL, *cnt_files = NULL, *del_bi = NULL;
+    sqlite3_stmt *sel_local_f = NULL, *del_all_f = NULL, *cnt_files = NULL, *del_bi = NULL;
     sqlite3_stmt *del_orphan[5] = {NULL, NULL, NULL, NULL, NULL};
-    sqlite3_prepare_v2(db, "DELETE FROM files WHERE book_id = ?1 AND storageid = 2", -1, &del_cloud_f, NULL);
+    sqlite3_prepare_v2(db,
+        "SELECT IFNULL(fo.name,''), IFNULL(f.filename,'')"
+        " FROM files f LEFT JOIN folders fo ON fo.id = f.folder_id"
+        " WHERE f.book_id = ?1 AND IFNULL(f.storageid, 1) != 2",
+        -1, &sel_local_f, NULL);
+    sqlite3_prepare_v2(db, "DELETE FROM files WHERE book_id = ?1", -1, &del_all_f, NULL);
     sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM files WHERE book_id = ?1", -1, &cnt_files, NULL);
     sqlite3_prepare_v2(db, "DELETE FROM books_impl WHERE id = ?1", -1, &del_bi, NULL);
     const char *del_orphan_sql[5] = {
@@ -651,8 +681,19 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     for (size_t i = 0; i < books->count; ++i) {
         const fixer_book *b = &books->items[i];
         int match = -1;
-        if (b->pb_fast_hash && *b->pb_fast_hash)
+        int hash_matched = 0;
+        if (b->pb_fast_hash && *b->pb_fast_hash) {
             match = find_by_hash(hmap, hmap_sorted, hmap_count, b->pb_fast_hash);
+            if (match >= 0) hash_matched = 1;
+        }
+        if (match < 0 && b->drive_file_id && *b->drive_file_id && fd) {
+            sqlite3_reset(fd);
+            sqlite3_bind_text(fd, 1, b->drive_file_id, -1, SQLITE_STATIC);
+            if (sqlite3_step(fd) == SQLITE_ROW) {
+                int64_t existing_id = sqlite3_column_int64(fd, 0);
+                match = find_row_by_id(rows, row_count, existing_id);
+            }
+        }
         if (match < 0 && b->filename && *b->filename) {
             char *fl = dup_lower_ascii(b->filename);
             if (fl) {
@@ -670,12 +711,29 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
         if (b->is_deleted) {
             if (match >= 0 && !rows[match].deleted) {
                 int64_t del_id = rows[match].id;
-                int removed_cloud = 0;
-                if (del_cloud_f) {
-                    sqlite3_reset(del_cloud_f);
-                    sqlite3_bind_int64(del_cloud_f, 1, del_id);
-                    if (sqlite3_step(del_cloud_f) == SQLITE_DONE && sqlite3_changes(db) > 0)
-                        removed_cloud = 1;
+                if (sel_local_f) {
+                    sqlite3_reset(sel_local_f);
+                    sqlite3_bind_int64(sel_local_f, 1, del_id);
+                    while (sqlite3_step(sel_local_f) == SQLITE_ROW) {
+                        const char *dir = (const char *)sqlite3_column_text(sel_local_f, 0);
+                        const char *fname = (const char *)sqlite3_column_text(sel_local_f, 1);
+                        if (dir && strncmp(dir, "/mnt/", 5) == 0 && fname && *fname && !strstr(fname, "..")) {
+                            size_t dlen = strlen(dir);
+                            while (dlen > 1 && dir[dlen - 1] == '/') --dlen;
+                            char fpath[1024];
+                            int n = snprintf(fpath, sizeof(fpath), "%.*s/%s", (int)dlen, dir, fname);
+                            if (n > 0 && (size_t)n < sizeof(fpath)) {
+                                unlink(fpath);
+                            }
+                        }
+                    }
+                }
+                int removed_files = 0;
+                if (del_all_f) {
+                    sqlite3_reset(del_all_f);
+                    sqlite3_bind_int64(del_all_f, 1, del_id);
+                    if (sqlite3_step(del_all_f) == SQLITE_DONE && sqlite3_changes(db) > 0)
+                        removed_files = 1;
                 }
                 int rem_files = 1;
                 if (cnt_files) {
@@ -701,20 +759,10 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                         continue;
                     }
                 }
-                if (removed_cloud)
+                if (removed_files)
                     ++stat->books_updated;
             }
             continue;
-        }
-        int via_drive_id = 0;
-        if (match < 0 && b->drive_file_id && *b->drive_file_id && b->pb_fast_hash && *b->pb_fast_hash && fd) {
-            sqlite3_reset(fd);
-            sqlite3_bind_text(fd, 1, b->drive_file_id, -1, SQLITE_STATIC);
-            if (sqlite3_step(fd) == SQLITE_ROW) {
-                int64_t existing_id = sqlite3_column_int64(fd, 0);
-                match = find_row_by_id(rows, row_count, existing_id);
-                if (match >= 0) via_drive_id = 1;
-            }
         }
         if (match < 0) {
             if (b->pb_fast_hash && *b->pb_fast_hash && ins_b) {
@@ -824,24 +872,85 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
         free(r->category);
         r->category = dup_str(b->category ? b->category : "");
         r->touched_genre = 1;
+
+        int has_valid_hash = (b->pb_fast_hash && strlen(b->pb_fast_hash) == 32) ? 1 : 0;
+        int need_local_update = (!hash_matched && has_valid_hash && r->has_local) ? 1 : 0;
+        int cloud_hash_updated = 0;
+        if (!hash_matched && has_valid_hash && !r->has_local && up_cloud_f) {
+            unsigned char hash_blob[16];
+            int blob_ok = parse_hex_blob16(b->pb_fast_hash, hash_blob);
+            const char *fname = (b->pb_cloud_filename && *b->pb_cloud_filename)
+                ? b->pb_cloud_filename : (b->filename ? b->filename : "");
+            const char *dot = (fname && *fname) ? strrchr(fname, '.') : NULL;
+            const char *ext = (dot && dot[1]) ? (dot + 1) : "";
+
+            sqlite3_reset(up_cloud_f);
+            sqlite3_clear_bindings(up_cloud_f);
+            if (blob_ok)
+                sqlite3_bind_blob(up_cloud_f, 1, hash_blob, 16, SQLITE_TRANSIENT);
+            else
+                sqlite3_bind_text(up_cloud_f, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+            sqlite3_bind_text(up_cloud_f, 2, fname ? fname : "", -1, SQLITE_STATIC);
+            sqlite3_bind_text(up_cloud_f, 3, ext, -1, SQLITE_STATIC);
+            sqlite3_bind_int64(up_cloud_f, 4, r->id);
+            if (sqlite3_step(up_cloud_f) == SQLITE_DONE && sqlite3_changes(db) > 0)
+                cloud_hash_updated = 1;
+
+            if (del_b_hashes) {
+                sqlite3_reset(del_b_hashes);
+                sqlite3_bind_int64(del_b_hashes, 1, r->id);
+                sqlite3_step(del_b_hashes);
+            }
+            if (ins_h) {
+                sqlite3_reset(ins_h);
+                if (blob_ok)
+                    sqlite3_bind_blob(ins_h, 1, hash_blob, 16, SQLITE_TRANSIENT);
+                else
+                    sqlite3_bind_text(ins_h, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+                sqlite3_bind_int64(ins_h, 2, r->id);
+                sqlite3_step(ins_h);
+            }
+            if (hmap_count == hmap_cap) {
+                size_t nc = hmap_cap ? hmap_cap * 2 : 64;
+                db_hash_map *gh = realloc(hmap, nc * sizeof(*gh));
+                if (gh) { hmap = gh; hmap_cap = nc; }
+            }
+            if (hmap_count < hmap_cap) {
+                char *lh = dup_lower_ascii(b->pb_fast_hash);
+                if (lh) {
+                    hmap[hmap_count].hash = lh;
+                    hmap[hmap_count].row_idx = (size_t)match;
+                    ++hmap_count;
+                }
+            }
+        }
+
         int changed = strcmp(r->title ? r->title : "", b->title ? b->title : "") != 0
             || strcmp(r->author ? r->author : "", b->authors ? b->authors : "") != 0
             || strcmp(r->series ? r->series : "", b->series ? b->series : "") != 0
             || !opt_f64_eq(r->has_num, r->numinseries, b->has_num, b->numinseries)
             || strcmp(r->description ? r->description : "", b->description ? b->description : "") != 0;
         if (!changed) {
-            if (via_drive_id && up_pend) {
+            int row_updated = cloud_hash_updated;
+            if (need_local_update && up_pend) {
                 sqlite3_reset(up_pend);
                 sqlite3_bind_text(up_pend, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
                 sqlite3_bind_int64(up_pend, 2, r->id);
-                sqlite3_step(up_pend);
+                sqlite3_bind_text(up_pend, 3, b->drive_file_id ? b->drive_file_id : "", -1, SQLITE_STATIC);
+                if (sqlite3_step(up_pend) == SQLITE_DONE && sqlite3_changes(db) > 0)
+                    row_updated = 1;
             } else if (b->drive_file_id && *b->drive_file_id && up_dfid) {
                 sqlite3_reset(up_dfid);
                 sqlite3_bind_text(up_dfid, 1, b->drive_file_id, -1, SQLITE_STATIC);
                 sqlite3_bind_int64(up_dfid, 2, r->id);
                 sqlite3_step(up_dfid);
+            } else if (up_clr_pend) {
+                sqlite3_reset(up_clr_pend);
+                sqlite3_bind_int64(up_clr_pend, 1, r->id);
+                sqlite3_step(up_clr_pend);
             }
-            ++stat->books_skipped;
+            if (row_updated) ++stat->books_updated;
+            else ++stat->books_skipped;
             continue;
         }
         sqlite3_reset(upd);
@@ -856,8 +965,8 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
         sqlite3_bind_text(upd, 5, b->description, -1, SQLITE_STATIC);
         sqlite3_bind_int64(upd, 6, r->id);
         sqlite3_bind_text(upd, 7, b->drive_file_id ? b->drive_file_id : "", -1, SQLITE_STATIC);
-        sqlite3_bind_int(upd, 8, via_drive_id ? 1 : 0);
-        sqlite3_bind_text(upd, 9, (via_drive_id && b->pb_fast_hash) ? b->pb_fast_hash : "", -1, SQLITE_STATIC);
+        sqlite3_bind_int(upd, 8, need_local_update ? 1 : 0);
+        sqlite3_bind_text(upd, 9, (need_local_update && b->pb_fast_hash) ? b->pb_fast_hash : "", -1, SQLITE_STATIC);
         if (sqlite3_step(upd) == SQLITE_DONE && sqlite3_changes(db) > 0) {
             ++stat->books_updated;
             free(r->title); r->title = dup_str(b->title);
@@ -871,7 +980,8 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
         }
     }
     sqlite3_finalize(upd);
-    if (del_cloud_f) sqlite3_finalize(del_cloud_f);
+    if (sel_local_f) sqlite3_finalize(sel_local_f);
+    if (del_all_f) sqlite3_finalize(del_all_f);
     if (cnt_files) sqlite3_finalize(cnt_files);
     if (del_bi) sqlite3_finalize(del_bi);
     for (int di = 0; di < 5; ++di)
@@ -879,6 +989,9 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     if (fd) sqlite3_finalize(fd);
     if (up_pend) sqlite3_finalize(up_pend);
     if (up_dfid) sqlite3_finalize(up_dfid);
+    if (up_clr_pend) sqlite3_finalize(up_clr_pend);
+    if (up_cloud_f) sqlite3_finalize(up_cloud_f);
+    if (del_b_hashes) sqlite3_finalize(del_b_hashes);
     if (ins_b) sqlite3_finalize(ins_b);
     if (ins_f) sqlite3_finalize(ins_f);
     if (ins_h) sqlite3_finalize(ins_h);
@@ -1251,6 +1364,124 @@ static int download_url_to_file_ex(void *curl,
 
 static int download_url_to_file(const char *url, const char *out_path);
 
+static int cover_urls_has_rows(void)
+{
+    int has = 0;
+    sqlite3 *sdb = NULL;
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &sdb,
+                        SQLITE_OPEN_READONLY, NULL) == SQLITE_OK && sdb) {
+        sqlite3_busy_timeout(sdb, 2000);
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(sdb, "SELECT 1 FROM cover_urls LIMIT 1", -1, &st, NULL) == SQLITE_OK && st) {
+            if (sqlite3_step(st) == SQLITE_ROW) has = 1;
+            sqlite3_finalize(st);
+        }
+    }
+    if (sdb) sqlite3_close(sdb);
+    return has;
+}
+
+static void sync_cover_urls_to_readstat(const fixer_book_list *books)
+{
+    if (!books || books->count == 0) return;
+    int any_entry = 0;
+    for (size_t i = 0; i < books->count; ++i) {
+        const fixer_book *b = &books->items[i];
+        if (!b->pb_fast_hash || strlen(b->pb_fast_hash) != 32) continue;
+        if (b->is_deleted || (b->cover_image && strncmp(b->cover_image, "http", 4) == 0)) {
+            any_entry = 1;
+            break;
+        }
+    }
+    if (!any_entry) return;
+
+    sqlite3 *sdb = NULL;
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &sdb,
+                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK || !sdb) {
+        if (sdb) sqlite3_close(sdb);
+        return;
+    }
+    sqlite3_busy_timeout(sdb, 3000);
+    sqlite3_exec(sdb,
+        "CREATE TABLE IF NOT EXISTS cover_urls ("
+        "  fast_hash TEXT PRIMARY KEY, cover_image TEXT NOT NULL);",
+        NULL, NULL, NULL);
+    if (sqlite3_exec(sdb, "BEGIN IMMEDIATE", NULL, NULL, NULL) == SQLITE_OK) {
+        sqlite3_stmt *up = NULL, *del = NULL;
+        sqlite3_prepare_v2(sdb,
+            "INSERT INTO cover_urls(fast_hash, cover_image) VALUES(lower(?1), ?2)"
+            " ON CONFLICT(fast_hash) DO UPDATE SET cover_image = excluded.cover_image"
+            " WHERE cover_urls.cover_image IS NOT excluded.cover_image",
+            -1, &up, NULL);
+        sqlite3_prepare_v2(sdb,
+            "DELETE FROM cover_urls WHERE fast_hash = lower(?1)",
+            -1, &del, NULL);
+        for (size_t i = 0; i < books->count; ++i) {
+            const fixer_book *b = &books->items[i];
+            if (!b->pb_fast_hash || strlen(b->pb_fast_hash) != 32) continue;
+            if (!b->is_deleted && b->cover_image && strncmp(b->cover_image, "http", 4) == 0 && up) {
+                sqlite3_reset(up);
+                sqlite3_bind_text(up, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+                sqlite3_bind_text(up, 2, b->cover_image, -1, SQLITE_STATIC);
+                sqlite3_step(up);
+            } else if (b->is_deleted && del) {
+                sqlite3_reset(del);
+                sqlite3_bind_text(del, 1, b->pb_fast_hash, -1, SQLITE_STATIC);
+                sqlite3_step(del);
+            }
+        }
+        if (up) sqlite3_finalize(up);
+        if (del) sqlite3_finalize(del);
+        sqlite3_exec(sdb, "COMMIT", NULL, NULL, NULL);
+    }
+    sqlite3_close(sdb);
+}
+
+static int load_cover_urls_into_list(fixer_book_list *books)
+{
+    sqlite3 *sdb = NULL;
+    if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &sdb,
+                        SQLITE_OPEN_READONLY, NULL) != SQLITE_OK || !sdb) {
+        if (sdb) sqlite3_close(sdb);
+        return 0;
+    }
+    sqlite3_busy_timeout(sdb, 2000);
+    size_t initial_cnt = books->count;
+    int added = 0;
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(sdb, "SELECT fast_hash, cover_image FROM cover_urls",
+                           -1, &st, NULL) == SQLITE_OK && st) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const char *fh = (const char *)sqlite3_column_text(st, 0);
+            const char *cu = (const char *)sqlite3_column_text(st, 1);
+            if (!fh || strlen(fh) != 32 || !cu || strncmp(cu, "http", 4) != 0)
+                continue;
+            int exists = 0;
+            for (size_t i = 0; i < initial_cnt; ++i) {
+                if (books->items[i].pb_fast_hash &&
+                    strcasecmp(books->items[i].pb_fast_hash, fh) == 0) {
+                    exists = 1;
+                    break;
+                }
+            }
+            if (exists) continue;
+            fixer_book b;
+            memset(&b, 0, sizeof(b));
+            b.pb_fast_hash = dup_lower_ascii(fh);
+            b.key = dup_str(b.pb_fast_hash ? b.pb_fast_hash : "");
+            b.cover_image = dup_trimmed(cu);
+            if (b.pb_fast_hash && b.key && b.cover_image && push_book(books, &b) == 0) {
+                added++;
+            } else {
+                free_book(&b);
+            }
+        }
+        sqlite3_finalize(st);
+    }
+    sqlite3_close(sdb);
+    return added;
+}
+
 static int load_retry_covers_into_list(fixer_book_list *books, int *out_retry_count)
 {
     if (out_retry_count) *out_retry_count = 0;
@@ -1374,6 +1605,7 @@ static int download_missing_covers_batch(const fixer_book_list *books,
     }
     int retry_added = 0;
     load_retry_covers_into_list(&combined, &retry_added);
+    load_cover_urls_into_list(&combined);
 
     unsigned char *states = (combined.count > 0)
         ? (unsigned char *)calloc(combined.count, 1) : NULL;
@@ -2024,6 +2256,8 @@ static void ensure_readstat_ddl(sqlite3 *sdb)
         "  dirty INTEGER NOT NULL DEFAULT 1);"
         "CREATE TABLE IF NOT EXISTS retry_covers ("
         "  fast_hash TEXT PRIMARY KEY, cover_image TEXT NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS cover_urls ("
+        "  fast_hash TEXT PRIMARY KEY, cover_image TEXT NOT NULL);"
         "CREATE INDEX IF NOT EXISTS idx_sessions_end_time ON sessions(end_time);";
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
     ensure_dirty_column(sdb, "sessions");
@@ -2143,7 +2377,9 @@ static int cf_pull_all_books(cf_http_session *sess, const char *explorer_path,
                              bs_db_fix_result *out_res)
 {
     const char *cursor_key = covers_only ? "sync_cursor_covers" : "sync_cursor_books";
-    long long since = (force_full || explorer_reset || (!covers_only && explorer_book_count(explorer_path) == 0))
+    long long since = (force_full || explorer_reset ||
+                       (!covers_only && explorer_book_count(explorer_path) == 0) ||
+                       (covers_only && !cover_urls_has_rows()))
         ? 0 : load_cursor_from_readstat(cursor_key);
     if (out_cursor) *out_cursor = since;
     if (out_start_since) *out_start_since = since;
@@ -2301,6 +2537,9 @@ static int cf_pull_all_books(cf_http_session *sess, const char *explorer_path,
                     }
                 }
             }
+            if (ok) {
+                sync_cover_urls_to_readstat(&page_books);
+            }
             free_book_list(&page_books);
         }
 
@@ -2312,6 +2551,9 @@ static int cf_pull_all_books(cf_http_session *sess, const char *explorer_path,
     }
 
     if (is_sync_cancelled()) ok = 0;
+    if (ok && covers_only && out_books && out_books->count > 0) {
+        sync_cover_urls_to_readstat(out_books);
+    }
     sqlite3_close(mem);
     return ok;
 }
@@ -4382,7 +4624,7 @@ int bs_apply_book_file_update(const char *explorer_path,
     sqlite3_close(db);
     if (!db_ok) return -1;
 
-    if (old_hash && strlen(old_hash) == 32) {
+    if (old_hash && strlen(old_hash) == 32 && strcasecmp(old_hash, new_low) != 0) {
         char old_low[33];
         for (int i = 0; i < 32; ++i)
             old_low[i] = (char)tolower((unsigned char)old_hash[i]);
