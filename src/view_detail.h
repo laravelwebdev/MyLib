@@ -374,7 +374,11 @@ static void draw_book_detail_view(int W, int dock_y, int dock_h, int idx) {
         std::string meta;
         if (!hb.series.empty()) {
             meta += "Series: " + hb.series;
-            if (hb.num_in_series > 0) meta += " #" + std::to_string(hb.num_in_series);
+            if (hb.num_in_series > 0.0) {
+                char nbuf[32];
+                std::snprintf(nbuf, sizeof(nbuf), "%.2g", hb.num_in_series);
+                meta += std::string(" #") + nbuf;
+            }
             meta += "   •   ";
         }
         if (!hb.genre.empty()) {

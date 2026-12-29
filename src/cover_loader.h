@@ -13,7 +13,7 @@
 #include "config.h"
 #include "inkview_api.h"
 
-static std::unordered_map<std::string, std::vector<std::string>> g_cover_dir_index;
+static std::unordered_map<std::string, std::unordered_map<std::string, std::string>> g_cover_dir_index;
 
 static inline void clear_cover_dir_cache() {
     g_cover_dir_index.clear();
@@ -29,25 +29,26 @@ static inline bool try_dir_prefix(const char *dir, const std::string &key, char 
     }
     auto it = g_cover_dir_index.find(dir);
     if (it == g_cover_dir_index.end()) {
-        std::vector<std::string> names;
+        std::unordered_map<std::string, std::string> idx;
         DIR *dp = opendir(dir);
         if (dp) {
             struct dirent *ent = nullptr;
             while ((ent = readdir(dp)) != nullptr) {
                 if (ent->d_name[0] == '.') continue;
-                names.emplace_back(ent->d_name);
+                std::string name(ent->d_name);
+                size_t sep = name.find_first_of("_.");
+                std::string stem = (sep == std::string::npos) ? name : name.substr(0, sep);
+                if (!stem.empty()) idx.emplace(std::move(stem), name);
+                if (sep != std::string::npos) idx.emplace(name, std::move(name));
             }
             closedir(dp);
         }
-        it = g_cover_dir_index.emplace(dir, std::move(names)).first;
+        it = g_cover_dir_index.emplace(dir, std::move(idx)).first;
     }
-    std::string pref = key + "_";
-    std::string dot_pref = key + ".";
-    for (const std::string &name : it->second) {
-        if (name == key || name.rfind(pref, 0) == 0 || name.rfind(dot_pref, 0) == 0) {
-            std::snprintf(out, out_sz, "%s/%s", dir, name.c_str());
-            return true;
-        }
+    auto fit = it->second.find(key);
+    if (fit != it->second.end()) {
+        std::snprintf(out, out_sz, "%s/%s", dir, fit->second.c_str());
+        return true;
     }
     return false;
 }
@@ -101,19 +102,22 @@ static inline ibitmap *scale_cover_fill_8bit(ibitmap *src, int dst_w, int dst_h,
 
     const unsigned char *sdata = src->data;
     unsigned char *ddata = dst->data;
-    for (int dy = 0; dy < dst_h; ++dy) {
-        int sy_fp = static_cast<int>((static_cast<long long>(dy) * sh * 256) / dst_h);
-        int sy0 = sy_fp >> 8;
-        int fy = sy_fp & 255;
+    const unsigned int sy_step = static_cast<unsigned int>((static_cast<long long>(sh) * 65536LL) / dst_h);
+    const unsigned int sx_step = static_cast<unsigned int>((static_cast<long long>(crop_w) * 65536LL) / draw_w);
+    const unsigned int sx_base = static_cast<unsigned int>(crop_x) << 16;
+    unsigned int sy_acc = 0;
+    for (int dy = 0; dy < dst_h; ++dy, sy_acc += sy_step) {
+        int sy0 = static_cast<int>(sy_acc >> 16);
+        int fy = static_cast<int>((sy_acc >> 8) & 255U);
         if (sy0 >= sh) sy0 = sh - 1;
         int sy1 = (sy0 + 1 < sh) ? sy0 + 1 : sy0;
         const unsigned char *row0 = sdata + sy0 * sstride;
         const unsigned char *row1 = sdata + sy1 * sstride;
         unsigned char *drow = ddata + dy * dst_w;
-        for (int dx = 0; dx < draw_w; ++dx) {
-            int sx_fp = crop_x * 256 + static_cast<int>((static_cast<long long>(dx) * crop_w * 256) / draw_w);
-            int sx0 = sx_fp >> 8;
-            int fx = sx_fp & 255;
+        unsigned int sx_acc = sx_base;
+        for (int dx = 0; dx < draw_w; ++dx, sx_acc += sx_step) {
+            int sx0 = static_cast<int>(sx_acc >> 16);
+            int fx = static_cast<int>((sx_acc >> 8) & 255U);
             if (sx0 >= sw) sx0 = sw - 1;
             int sx1 = (sx0 + 1 < sw) ? sx0 + 1 : sx0;
             int g00 = sample_cover_gray(row0, sx0, bpp);
@@ -167,7 +171,13 @@ static inline ibitmap *find_cached_cover(const std::string &hash, const std::str
     char path[384];
     if (!hash.empty()) {
         int sids[4] = {1, storage_id, 2, 0};
-        for (int sid : sids) {
+        for (int si = 0; si < 4; ++si) {
+            int sid = sids[si];
+            bool dup = false;
+            for (int pj = 0; pj < si; ++pj) {
+                if (sids[pj] == sid) { dup = true; break; }
+            }
+            if (dup) continue;
             std::snprintf(path, sizeof(path), MYLIB_COVER_HASH_DIR "/%d%s.png", sid, hash.c_str());
             if (stat(path, &st) == 0) return load_image_file(path, tw, th);
         }

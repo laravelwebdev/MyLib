@@ -4,21 +4,20 @@ Native InkView bookshelf & reading stats app for PocketBook e-readers (tested on
 
 ## Structure
 
-- `src/bookshelf_stats.cpp` — Main InkView UI (4x3 book grid, book detail, stats pages, filter & browse, Redis sync popup)
-- `src/db_fixer_online.c` / `src/db_fixer_online.h` — Online-only Upstash Redis sync into `explorer-3.db`
+- `src/bookshelf_stats.cpp` — Main InkView UI (4x3 book grid, book detail, stats pages, filter & browse, sync popup)
+- `src/db_fixer_online.c` / `src/db_fixer_online.h` — Incremental Cloudflare D1 sync into `explorer-3.db` and `readstat.db`
+- `src/mylib_tracker.c` — Background reading session tracker daemon into `readstat.db`
+- `sync-worker/` — Cloudflare Workers + D1 incremental sync backend & schema
 - `icons/mylib.bmp` — Non-focused launcher icon (`106x106`)
 - `icons/mylib_f.bmp` — Focused launcher icon (`106x106`)
-- `config/pbdbfixer.example.json` — Example Redis config (copy to `pbdbfixer.json` and fill in your credentials)
+- `config/pbdbfixer.example.json` — Example sync & Google Drive config (copy to `pbdbfixer.json` and fill in your credentials)
 
-## Build (ARMv7 soft-float, WSL / Linux)
+## Build
+
+Use `make` with the PocketBook SDK toolchain configured in [`Makefile`](Makefile):
 
 ```bash
-arm-linux-gnueabi-gcc -O2 -Wall -c src/db_fixer_online.c \
-  -Isrc -I/path/to/sqlite3 -o db_fixer_online.o
-arm-linux-gnueabi-g++ -O2 -Wall -std=c++17 src/bookshelf_stats.cpp db_fixer_online.o \
-  -o MyLib.app -Isrc -L/path/to/pb-sdk/lib -linkview -lsqlite3 -ldl \
-  -Wl,--allow-shlib-undefined -Wl,-rpath,/ebrmain/lib
-rm -f db_fixer_online.o
+make
 ```
 
 ## Install on PocketBook

@@ -1,5 +1,8 @@
 # Secrets
 config/pbdbfixer.json
+sync-worker/.env
+.env
 /better-stats-main
 /pbreadstats
 /pocketbook-statistics
+/glib-source

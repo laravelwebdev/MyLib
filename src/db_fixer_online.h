@@ -7,14 +7,14 @@ extern "C" {
 
 typedef void (*bs_db_fix_progress_cb)(int pct, const char *step);
 
-#define BS_SYNC_FLAG_REDIS    (1 << 0)
+#define BS_SYNC_FLAG_BOOKS    (1 << 0)
 #define BS_SYNC_FLAG_CLEANUP  (1 << 1)
 #define BS_SYNC_FLAG_STATE    (1 << 2)
 #define BS_SYNC_FLAG_COVERS   (1 << 3)
 
 typedef struct {
     int ok;
-    int used_redis;
+    int used_cloud;
     int books_updated;
     int books_skipped;
     int ghost_books_cleaned;
@@ -34,7 +34,7 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
                              const char *storage_root, int flags,
                              bs_db_fix_progress_cb cb, bs_db_fix_result *out);
 
-int bs_download_cover_from_redis(const char *config_path,
+int bs_download_cover_from_cloud(const char *config_path,
                                  const char *fast_hash,
                                  const char *title,
                                  const char *out_path,
