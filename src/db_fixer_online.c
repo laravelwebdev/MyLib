@@ -3636,7 +3636,9 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
     /* Pre-check READONLY so we only open explorer-3.db READWRITE when writes are needed. */
     int need_books_tx = 0;
     int need_prog_tx = (do_state && !is_sync_cancelled() && (out->books_updated > 0 || needs_progress_restore(explorer_path)));
-    int need_clean_tx = (do_cleanup && !is_sync_cancelled() && has_ghost_or_orphan_books(explorer_path));
+    int need_clean_tx = (!is_sync_cancelled() &&
+        (do_cleanup || (do_books && out->books_updated > 0)) &&
+        has_ghost_or_orphan_books(explorer_path));
     int need_db_tx = !is_sync_cancelled() && (need_books_tx || need_prog_tx || need_clean_tx);
     if (need_db_tx) {
         sqlite3 *db = NULL;
@@ -3673,7 +3675,11 @@ int bs_db_fix_run_with_flags(const char *explorer_path, const char *config_path,
             out->progress_fixed = restore_progress_from_readstat(db);
         }
         if (tx_ok && need_clean_tx) {
-            report_stage(cb, stage_cleanup, stage_total, "Cleanup", 45, "Removing ghost books...");
+            int clean_stage = do_cleanup ? stage_cleanup : stage_books;
+            report_stage(cb, clean_stage, stage_total,
+                         do_cleanup ? "Cleanup" : "Sync Book Metadata",
+                         do_cleanup ? 45 : 90,
+                         "Removing ghost books...");
             out->ghost_books_cleaned = remove_ghost_books(db);
         }
         if (tx_ok && sqlite3_exec(db, "COMMIT", NULL, NULL, NULL) == SQLITE_OK) {
