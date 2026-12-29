@@ -1203,6 +1203,12 @@ static void open_book_idx(int idx) {
     if (idx < 0 || idx >= static_cast<int>(all_books.size())) return;
     BookItem &b = all_books[idx];
 
+    if (!b.pending_fast_hash.empty()) {
+        start_book_download_async(idx, b.pending_fast_hash.c_str(),
+                                  "UPDATE BOOK", "Updating book from Google Drive...", true);
+        return;
+    }
+
     std::string clean_path = b.full_path;
     size_t pos = 0;
     while ((pos = clean_path.find("//", pos)) != std::string::npos) {
