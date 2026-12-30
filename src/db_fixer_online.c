@@ -1162,7 +1162,8 @@ static int remove_ghost_books(sqlite3 *db)
         "DELETE FROM books_fast_hashes WHERE book_id NOT IN (SELECT id FROM books_impl)",
         "DELETE FROM bookshelfs_books WHERE bookid NOT IN (SELECT id FROM books_impl)",
         "DELETE FROM booktogenre WHERE bookid NOT IN (SELECT id FROM books_impl)",
-        "DELETE FROM social WHERE bookid NOT IN (SELECT id FROM books_impl)"
+        "DELETE FROM social WHERE bookid NOT IN (SELECT id FROM books_impl)",
+        "DELETE FROM genres WHERE id != 1 AND NOT EXISTS (SELECT 1 FROM booktogenre WHERE genreid = genres.id)"
     };
     for (size_t i = 0; i < sizeof(cleanup_sql) / sizeof(cleanup_sql[0]); ++i)
         sqlite3_exec(db, cleanup_sql[i], NULL, NULL, NULL);
@@ -1971,7 +1972,8 @@ static int has_ghost_or_orphan_books(const char *explorer_path)
         "SELECT EXISTS(SELECT 1 FROM books_fast_hashes WHERE book_id NOT IN (SELECT id FROM books_impl))",
         "SELECT EXISTS(SELECT 1 FROM bookshelfs_books WHERE bookid NOT IN (SELECT id FROM books_impl))",
         "SELECT EXISTS(SELECT 1 FROM booktogenre WHERE bookid NOT IN (SELECT id FROM books_impl))",
-        "SELECT EXISTS(SELECT 1 FROM social WHERE bookid NOT IN (SELECT id FROM books_impl))"
+        "SELECT EXISTS(SELECT 1 FROM social WHERE bookid NOT IN (SELECT id FROM books_impl))",
+        "SELECT EXISTS(SELECT 1 FROM genres WHERE id != 1 AND NOT EXISTS (SELECT 1 FROM booktogenre WHERE genreid = genres.id))"
     };
     int found = 0;
     for (size_t i = 0; i < sizeof(chk_sql) / sizeof(chk_sql[0]) && !found; ++i) {
