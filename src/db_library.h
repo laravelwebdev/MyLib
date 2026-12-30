@@ -64,14 +64,14 @@ static void load_data() {
     now_local.tm_sec = 0;
     now_local.tm_isdst = -1;
     std::time_t noon_today = std::mktime(&now_local);
-    char day_keys[7][16];
+    char day_keys[7][40];
     const char *wdays[7] = {"S", "M", "T", "W", "T", "F", "S"};
     for (int i = 0; i < 7; ++i) {
         std::time_t dt = noon_today - (6 - i) * 86400;
         std::tm *tmv = std::localtime(&dt);
         if (tmv) {
             std::snprintf(g_stats.daily_labels[i], 4, "%s", wdays[tmv->tm_wday]);
-            std::snprintf(day_keys[i], 16, "%04d-%02d-%02d",
+            std::snprintf(day_keys[i], sizeof(day_keys[i]), "%04d-%02d-%02d",
                           tmv->tm_year + 1900, tmv->tm_mon + 1, tmv->tm_mday);
         } else {
             day_keys[i][0] = '\0';
