@@ -195,7 +195,18 @@ async function handleUpsertBooks(request, db) {
     const prevFh = normHash(b?.prev_fast_hash);
     const gid = hasOwn(b, "glib_book_id") ? asStr(b.glib_book_id).trim() : null;
 
+    let oldFh = null;
     if (prevFh && prevFh !== fh && isValidHash(prevFh)) {
+      oldFh = prevFh;
+    } else if (gid) {
+      const existingByGid = await db
+        .prepare("SELECT fast_hash FROM books WHERE glib_book_id = ?1 AND fast_hash != ?2 AND is_deleted = 0 LIMIT 1")
+        .bind(gid, fh)
+        .first();
+      if (existingByGid) oldFh = existingByGid.fast_hash;
+    }
+
+    if (oldFh) {
       await flushBatch(db, stmts);
       const existingNew = await db
         .prepare("SELECT fast_hash FROM books WHERE fast_hash = ?1 LIMIT 1")
@@ -206,28 +217,15 @@ async function handleUpsertBooks(request, db) {
           .prepare(
             "UPDATE books SET fast_hash = ?2, updated_at = MAX(?3, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books)) WHERE fast_hash = ?1"
           )
-          .bind(prevFh, fh, now)
+          .bind(oldFh, fh, now)
           .run();
-      }
-    } else if (gid) {
-      const existingByGid = await db
-        .prepare("SELECT fast_hash FROM books WHERE glib_book_id = ?1 AND fast_hash != ?2 LIMIT 1")
-        .bind(gid, fh)
-        .first();
-      if (existingByGid) {
-        await flushBatch(db, stmts);
-        const existingNew = await db
-          .prepare("SELECT fast_hash FROM books WHERE fast_hash = ?1 LIMIT 1")
-          .bind(fh)
-          .first();
-        if (!existingNew) {
-          await db
-            .prepare(
-              "UPDATE books SET fast_hash = ?2, updated_at = MAX(?3, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books)) WHERE fast_hash = ?1"
-            )
-            .bind(existingByGid.fast_hash, fh, now)
-            .run();
-        }
+      } else {
+        await db
+          .prepare(
+            "UPDATE books SET is_deleted = 1, updated_at = MAX(?2, (SELECT IFNULL(MAX(updated_at), 0) + 1 FROM books)) WHERE fast_hash = ?1 AND is_deleted != 1"
+          )
+          .bind(oldFh, now)
+          .run();
       }
     }
 
