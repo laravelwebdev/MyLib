@@ -997,12 +997,10 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     if (ins_h) sqlite3_finalize(ins_h);
 
     /* Incrementally update genres & booktogenre ONLY for books touched in this delta batch. */
-    sqlite3_exec(db, "INSERT OR IGNORE INTO genres(id, name) VALUES(1, 'ebooks')",
-                 NULL, NULL, NULL);
-
     genre_map_entry *genres = NULL;
     size_t gcount = 0, gcap = 0;
-    int64_t next_gid = 2;
+    int64_t next_gid = 1;
+    int64_t ebooks_gid = -1;
     {
         sqlite3_stmt *gsel = NULL;
         if (sqlite3_prepare_v2(db, "SELECT id, name FROM genres", -1, &gsel, NULL) == SQLITE_OK && gsel) {
@@ -1012,6 +1010,8 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
                 if (gid >= next_gid) next_gid = gid + 1;
                 char *key = dup_lower_ascii(gname ? gname : "");
                 if (!key) continue;
+                if (ebooks_gid < 0 && strcmp(key, "ebooks") == 0)
+                    ebooks_gid = gid;
                 if (gcount == gcap) {
                     size_t nc = gcap ? gcap * 2 : 32;
                     genre_map_entry *gg = realloc(genres, nc * sizeof(*gg));
@@ -1033,10 +1033,36 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     sqlite3_prepare_v2(db, "DELETE FROM booktogenre WHERE bookid = ?1", -1, &gdel_b, NULL);
     sqlite3_prepare_v2(db, "INSERT INTO booktogenre(bookid, genreid) VALUES(?1, ?2)", -1, &glink, NULL);
 
+    if (ebooks_gid < 0 && gins) {
+        sqlite3_reset(gins);
+        sqlite3_clear_bindings(gins);
+        sqlite3_bind_int64(gins, 1, next_gid);
+        sqlite3_bind_text(gins, 2, "ebooks", -1, SQLITE_STATIC);
+        if (sqlite3_step(gins) == SQLITE_DONE) {
+            ebooks_gid = next_gid++;
+            char *ekey = dup_lower_ascii("ebooks");
+            if (ekey) {
+                if (gcount == gcap) {
+                    size_t nc = gcap ? gcap * 2 : 32;
+                    genre_map_entry *gg = realloc(genres, nc * sizeof(*gg));
+                    if (gg) { genres = gg; gcap = nc; }
+                }
+                if (gcount < gcap) {
+                    genres[gcount].key = ekey;
+                    genres[gcount].id = ebooks_gid;
+                    ++gcount;
+                } else {
+                    free(ekey);
+                }
+            }
+        }
+    }
+    if (ebooks_gid < 0) ebooks_gid = 1;
+
     int any_genre_changed = 0;
     for (size_t i = 0; i < row_count; ++i) {
         if (!rows[i].touched_genre || rows[i].deleted) continue;
-        int64_t gid = 1;
+        int64_t gid = ebooks_gid;
         if (rows[i].category && *rows[i].category) {
             char *key = dup_lower_ascii(rows[i].category);
             if (key) {
@@ -1106,7 +1132,7 @@ static int sync_json_to_db(sqlite3 *db, const fixer_book_list *books,
     if (glink) sqlite3_finalize(glink);
     if (any_genre_changed) {
         sqlite3_exec(db,
-            "DELETE FROM genres WHERE id != 1 AND NOT EXISTS"
+            "DELETE FROM genres WHERE lower(IFNULL(name,'')) != 'ebooks' AND NOT EXISTS"
             " (SELECT 1 FROM booktogenre WHERE genreid = genres.id)",
             NULL, NULL, NULL);
     }
@@ -1163,7 +1189,7 @@ static int remove_ghost_books(sqlite3 *db)
         "DELETE FROM bookshelfs_books WHERE bookid NOT IN (SELECT id FROM books_impl)",
         "DELETE FROM booktogenre WHERE bookid NOT IN (SELECT id FROM books_impl)",
         "DELETE FROM social WHERE bookid NOT IN (SELECT id FROM books_impl)",
-        "DELETE FROM genres WHERE id != 1 AND NOT EXISTS (SELECT 1 FROM booktogenre WHERE genreid = genres.id)"
+        "DELETE FROM genres WHERE lower(IFNULL(name,'')) != 'ebooks' AND NOT EXISTS (SELECT 1 FROM booktogenre WHERE genreid = genres.id)"
     };
     for (size_t i = 0; i < sizeof(cleanup_sql) / sizeof(cleanup_sql[0]); ++i)
         sqlite3_exec(db, cleanup_sql[i], NULL, NULL, NULL);
@@ -1973,7 +1999,7 @@ static int has_ghost_or_orphan_books(const char *explorer_path)
         "SELECT EXISTS(SELECT 1 FROM bookshelfs_books WHERE bookid NOT IN (SELECT id FROM books_impl))",
         "SELECT EXISTS(SELECT 1 FROM booktogenre WHERE bookid NOT IN (SELECT id FROM books_impl))",
         "SELECT EXISTS(SELECT 1 FROM social WHERE bookid NOT IN (SELECT id FROM books_impl))",
-        "SELECT EXISTS(SELECT 1 FROM genres WHERE id != 1 AND NOT EXISTS (SELECT 1 FROM booktogenre WHERE genreid = genres.id))"
+        "SELECT EXISTS(SELECT 1 FROM genres WHERE lower(IFNULL(name,'')) != 'ebooks' AND NOT EXISTS (SELECT 1 FROM booktogenre WHERE genreid = genres.id))"
     };
     int found = 0;
     for (size_t i = 0; i < sizeof(chk_sql) / sizeof(chk_sql[0]) && !found; ++i) {
