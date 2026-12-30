@@ -1140,7 +1140,8 @@ static void poll_dl_worker() {
             Message(ICON_ERROR, "Database Error", "Could not register downloaded book.", 3500);
             return;
         }
-        if (is_update || (!real_hash.empty() && trim_lower(real_hash) != trim_lower(b.fast_hash))) {
+        bool hash_changed = (!real_hash.empty() && trim_lower(real_hash) != trim_lower(b.fast_hash));
+        if (is_update || hash_changed) {
             if (bs_apply_book_file_update(MYLIB_EXPLORER_DB, b.id, b.fast_hash.c_str(), real_hash.c_str()) != 0) {
                 reload_db_views();
                 draw_ui();
@@ -1151,6 +1152,19 @@ static void poll_dl_worker() {
             b.fast_hash = real_hash;
             b.pending_fast_hash.clear();
             g_book_hash_map[trim_lower(b.fast_hash)] = idx;
+            if (hash_changed && !is_update) {
+                clear_cover_dir_cache();
+                clear_mini_covers();
+                if (b.cover_hero && b.cover_hero != b.cover_thumb && b.cover_hero != b.cover_gal) std::free(b.cover_hero);
+                if (b.cover_gal && b.cover_gal != b.cover_thumb) std::free(b.cover_gal);
+                if (b.cover_thumb) std::free(b.cover_thumb);
+                b.cover_hero = nullptr;
+                b.cover_thumb = nullptr;
+                b.cover_gal = nullptr;
+                b.cover_hero_tried = false;
+                b.cover_thumb_tried = false;
+                b.cover_gal_tried = false;
+            }
         }
         b.full_path = out_p;
         b.is_local = 1;
