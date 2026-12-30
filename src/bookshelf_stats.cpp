@@ -110,6 +110,8 @@ static int g_desc_scroll_line = 0;
 static int g_desc_max_scroll = 0;
 static Rect r_desc_box;
 static bool g_data_loaded = false;
+static bool g_year_dirty = true;
+static bool g_month_dirty = true;
 static int g_dbg_loads = 0;
 
 static int g_quote_idx = 0;
@@ -349,22 +351,26 @@ static DbSig get_file_sig(const char *path) {
     return {0, 0};
 }
 
-static bool check_db_changed() {
+static int check_db_changed_mask() {
     static const char *paths[4] = {
         "/mnt/ext1/system/explorer-3/explorer-3.db",
         "/mnt/ext1/system/explorer-3/explorer-3.db-wal",
         "/mnt/ext1/system/pbreadstats/readstat.db",
         "/mnt/ext1/system/pbreadstats/readstat.db-wal",
     };
-    bool changed = false;
+    int mask = 0;
     for (int i = 0; i < 4; ++i) {
         DbSig s = get_file_sig(paths[i]);
         if (s != last_sigs[i]) {
             last_sigs[i] = s;
-            changed = true;
+            mask |= (i < 2) ? 1 : 2; // bit 0: explorer-3, bit 1: readstat
         }
     }
-    return changed;
+    return mask;
+}
+
+static bool check_db_changed() {
+    return check_db_changed_mask() != 0;
 }
 
 static std::string format_duration(long long secs) {
@@ -758,6 +764,17 @@ static int count_cat_entry_by_key(const std::vector<CatEntry> &list, const std::
     return total;
 }
 
+static void ensure_stats_loaded_for_page() {
+    if ((g_page == 1 || g_page == 2 || g_page == 4) && g_year_dirty) {
+        load_betterstats_year(g_stats_year);
+        g_year_dirty = false;
+    }
+    if (g_page == 3 && g_month_dirty) {
+        load_betterstats_month(g_cal_year, g_cal_month);
+        g_month_dirty = false;
+    }
+}
+
 #include "view_detail.h"
 #include "view_update.h"
 #include "view_home.h"
@@ -858,7 +875,7 @@ static void *sync_worker_thread_fn(void * /*arg*/) {
     return nullptr;
 }
 
-static void reload_db_views();
+static void reload_db_views(bool clear_cover_cache = true);
 
 static void reset_missing_cover_caches() {
     clear_cover_dir_cache();
@@ -1674,8 +1691,10 @@ static void redraw_fhub_sort_partial() {
     PartialUpdate(52, g_fhub_sort_lbl_y, W - 104, 118);
 }
 
-static void reload_db_views() {
-    clear_cover_dir_cache();
+static void reload_db_views(bool clear_cover_cache) {
+    if (clear_cover_cache) {
+        clear_cover_dir_cache();
+    }
     long long target_id = (selected_book_idx >= 0 && selected_book_idx < static_cast<int>(all_books.size()))
         ? all_books[selected_book_idx].id : -1;
     load_data();
@@ -1690,16 +1709,19 @@ static void reload_db_views() {
     } else if (selected_book_idx >= static_cast<int>(all_books.size())) {
         selected_book_idx = all_books.empty() ? -1 : 0;
     }
-    load_betterstats_year(g_stats_year);
-    load_betterstats_month(g_cal_year, g_cal_month);
+    g_year_dirty = true;
+    g_month_dirty = true;
+    ensure_stats_loaded_for_page();
     update_category_books();
 }
 
 static void refresh_if_db_changed() {
     if (g_sync_in_progress || g_update_in_progress || g_dl_in_progress) return;
-    if (!g_data_loaded || check_db_changed()) {
+    int mask = g_data_loaded ? check_db_changed_mask() : 3;
+    if (mask != 0) {
+        if (!g_data_loaded) check_db_changed_mask();
         ShowHourglass();
-        reload_db_views();
+        reload_db_views((mask & 1) != 0);
         HideHourglass();
     }
 }
@@ -1707,13 +1729,15 @@ static void refresh_if_db_changed() {
 static void resume_refresh_once() {
     if (!g_app_visible || g_sync_in_progress || g_update_in_progress || g_dl_in_progress) return;
     if (g_sync_state == 0 && g_update_state == 0 && !show_coll_popup && !show_filter_menu &&
-        g_list_kind == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0 &&
-        check_db_changed()) {
-        ShowHourglass();
-        reload_db_views();
-        HideHourglass();
-        use_soft_update = true;
-        draw_ui();
+        g_list_kind == 0 && g_cal_popup_day == 0 && g_year_popup_month == 0) {
+        int mask = check_db_changed_mask();
+        if (mask != 0) {
+            ShowHourglass();
+            reload_db_views((mask & 1) != 0);
+            HideHourglass();
+            use_soft_update = true;
+            draw_ui();
+        }
     }
 }
 
@@ -1753,8 +1777,8 @@ static int main_handler(int type, int par1, int par2) {
         }
 
         load_data();
-        load_betterstats_year(g_stats_year);
-        load_betterstats_month(g_cal_year, g_cal_month);
+        g_year_dirty = true;
+        g_month_dirty = true;
         update_category_books();
         check_db_changed();
         char buf[128];
@@ -2121,12 +2145,14 @@ static int main_handler(int type, int par1, int par2) {
                 if (r_cal_prev.contains(par1, par2)) {
                     if (--g_cal_month < 1) { g_cal_month = 12; --g_cal_year; }
                     load_betterstats_month(g_cal_year, g_cal_month);
+                    g_month_dirty = false;
                     draw_ui();
                     ptr_down_ms = 0;
                     break;
                 } else if (r_cal_next.contains(par1, par2)) {
                     if (++g_cal_month > 12) { g_cal_month = 1; ++g_cal_year; }
                     load_betterstats_month(g_cal_year, g_cal_month);
+                    g_month_dirty = false;
                     draw_ui();
                     ptr_down_ms = 0;
                     break;

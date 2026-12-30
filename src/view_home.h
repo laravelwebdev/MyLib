@@ -354,21 +354,25 @@ static void draw_ui() {
         return;
     }
     if (g_page == 1) {
+        ensure_stats_loaded_for_page();
         draw_overview_page(W, dock_y);
         eink_flush(false);
         return;
     }
     if (g_page == 2) {
+        ensure_stats_loaded_for_page();
         draw_streak_page(W, dock_y);
         eink_flush(false);
         return;
     }
     if (g_page == 3) {
+        ensure_stats_loaded_for_page();
         draw_calendar_page(W, dock_y);
         eink_flush(false);
         return;
     }
     if (g_page == 4) {
+        ensure_stats_loaded_for_page();
         draw_year_page(W, dock_y);
         eink_flush(false);
         return;

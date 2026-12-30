@@ -72,7 +72,7 @@ typedef struct {
     int64_t sleep_unsaved;
     int64_t sleep_total;
     int sleep_loaded;
-    int64_t last_activity_mono;
+    int64_t last_activity_ts;
     /* Last upserted book metadata to avoid unnecessary flash writes every poll */
     char last_book_hash[64];
     int last_cpage, last_npage, last_completed;
@@ -389,6 +389,18 @@ static int64_t pb_monotonic_seconds(void)
         return (int64_t)ts.tv_sec;
 #endif
     return 0;
+}
+
+/* Includes deep suspend time (when CLOCK_BOOTTIME is available) so waking
+ * from a long sleep immediately transitions idle tracking out of active polling. */
+static int64_t pb_activity_seconds(void)
+{
+#ifdef CLOCK_BOOTTIME
+    struct timespec ts;
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+        return (int64_t)ts.tv_sec;
+#endif
+    return pb_monotonic_seconds();
 }
 
 static int pb_boottime_gap_seconds(int64_t *out_gap)
@@ -925,10 +937,10 @@ static int resume_session(tracker *t, const pb_state *s)
         } else {
             t->cur_sleep = se;
         }
-        if (t->last_activity_mono == 0) {
+        if (t->last_activity_ts == 0) {
             int64_t recent_ts = (s->position_ts > s->opentime) ? s->position_ts : s->opentime;
             if ((int64_t)time(NULL) - recent_ts < IDLE_AFTER_SECONDS) {
-                t->last_activity_mono = pb_monotonic_seconds();
+                t->last_activity_ts = pb_activity_seconds();
             }
         }
         found = 0;
@@ -1353,20 +1365,21 @@ int mylib_tracker_run(void)
         }
 
         const int64_t sleep_total = t.stats ? note_sleep(&t, last_poll_sec) : 0;
-        const int is_active_pre = (t.cur_book > 0 && t.last_activity_mono > 0 &&
-                                   loop_mono - t.last_activity_mono < IDLE_AFTER_SECONDS);
+        const int64_t loop_act = pb_activity_seconds();
+        const int is_active_pre = (t.cur_book > 0 && t.last_activity_ts > 0 &&
+                                   loop_act - t.last_activity_ts < IDLE_AFTER_SECONDS);
         if (t.stats && (db_changed != 0 || (is_active_pre && loop_mono - last_read >= FALLBACK_POLL_SECONDS))) {
             pb_state s;
             int rrc = tracker_read_state_cached(&t, &s);
             if (rrc == 0) {
                 if (tracker_observe(&t, &s, sleep_total) > 0) {
-                    t.last_activity_mono = loop_mono;
+                    t.last_activity_ts = loop_act;
                 }
             }
             last_read = loop_mono;
         }
-        const int is_active = (t.cur_book > 0 && t.last_activity_mono > 0 &&
-                               loop_mono - t.last_activity_mono < IDLE_AFTER_SECONDS);
+        const int is_active = (t.cur_book > 0 && t.last_activity_ts > 0 &&
+                               loop_act - t.last_activity_ts < IDLE_AFTER_SECONDS);
         last_poll_sec = (wfd < 0)
             ? (is_active ? NO_INOTIFY_READ_POLL_SEC : NO_INOTIFY_IDLE_POLL_SEC)
             : (is_active ? POLL_SECONDS : IDLE_POLL_SECONDS);
