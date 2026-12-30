@@ -762,6 +762,7 @@ static int count_cat_entry_by_key(const std::vector<CatEntry> &list, const std::
 #include "view_update.h"
 #include "view_home.h"
 static bool g_app_visible = true;
+static long long g_last_resume_draw_ms = 0;
 static bool g_pending_sync_done = false;
 static bool g_pending_sync_ok = false;
 static bs_db_fix_result g_pending_sync_res{};
@@ -904,7 +905,7 @@ static void poll_sync_worker() {
                 UpdateProgressbar(cur.c_str(), pct);
             }
         }
-        SetHardTimer("sync_poll", poll_sync_worker, 400);
+        SetHardTimer("sync_poll", poll_sync_worker, g_app_visible ? 400 : 1500);
         return;
     }
 
@@ -1070,10 +1071,10 @@ static void poll_dl_worker() {
     pthread_mutex_unlock(&g_dl_worker.mu);
 
     if (!done) {
-        if (!is_cover && !detail.empty()) {
+        if (g_app_visible && !is_cover && !detail.empty()) {
             UpdateProgressbar(detail.c_str(), pct);
         }
-        SetHardTimer("dl_poll", poll_dl_worker, 150);
+        SetHardTimer("dl_poll", poll_dl_worker, g_app_visible ? 150 : 1200);
         return;
     }
 
@@ -1543,7 +1544,7 @@ static void poll_update_worker() {
                 UpdateProgressbar(step_buf, pct);
             }
         }
-        SetHardTimer("update_poll", poll_update_worker, 500);
+        SetHardTimer("update_poll", poll_update_worker, g_app_visible ? 500 : 1500);
         return;
     }
 
@@ -1762,9 +1763,15 @@ static int main_handler(int type, int par1, int par2) {
         break;
     }
     case EVT_SHOW:
-    case EVT_FOREGROUND:
+    case EVT_FOREGROUND: {
         dbg_log("EVT_SHOW/EVT_FOREGROUND");
+        bool was_hidden = !g_app_visible;
         g_app_visible = true;
+        long long resume_ms = now_ms();
+        if (!was_hidden && !g_pending_sync_done && !g_pending_update_done &&
+            g_last_resume_draw_ms > 0 && (resume_ms - g_last_resume_draw_ms) < 250) {
+            break;
+        }
         if (g_sync_state == 0 && g_update_state == 0 && !g_update_in_progress && !g_sync_in_progress) {
             refresh_if_db_changed();
         }
@@ -1826,9 +1833,11 @@ static int main_handler(int type, int par1, int par2) {
         } else {
             draw_ui();
         }
+        g_last_resume_draw_ms = now_ms();
         SetHardTimer("resume_refresh", resume_refresh_once, 3000);
         dbg_log("EVT_SHOW/EVT_FOREGROUND draw_ui done");
         break;
+    }
     case EVT_BACKGROUND:
         g_app_visible = false;
         ClearTimer(resume_refresh_once);
@@ -2483,6 +2492,7 @@ static int main_handler(int type, int par1, int par2) {
         break;
     case EVT_HIDE:
         g_app_visible = false;
+        g_last_resume_draw_ms = 0;
         ClearTimer(resume_refresh_once);
         free_all_covers();
         clear_cover_dir_cache();
