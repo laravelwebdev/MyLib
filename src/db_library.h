@@ -482,6 +482,15 @@ static void load_data() {
     g_data_loaded = true;
 }
 
+static long long bs_local_month_start(int year, int month) {
+    std::tm tm{};
+    tm.tm_year = year - 1900;
+    tm.tm_mon = month - 1;
+    tm.tm_mday = 1;
+    tm.tm_isdst = -1;
+    return static_cast<long long>(std::mktime(&tm));
+}
+
 static void load_betterstats_year(int year) {
     g_year_stats = BsYearStats{};
     g_year_stats.year = year;
@@ -495,11 +504,14 @@ static void load_betterstats_year(int year) {
     sqlite3 *bsdb = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
         sqlite3_busy_timeout(bsdb, 2000);
+        long long y_start = bs_local_month_start(year, 1);
+        long long y_end = bs_local_month_start(year + 1, 1);
         char sql[256];
         std::snprintf(sql, sizeof(sql),
                       "SELECT date(end_time,'unixepoch','localtime') FROM sessions "
-                      "WHERE strftime('%%Y',end_time,'unixepoch','localtime')='%04d' "
-                      "GROUP BY 1 HAVING SUM(active_seconds)>=60", year);
+                      "WHERE end_time >= %lld AND end_time < %lld "
+                      "GROUP BY 1 HAVING SUM(active_seconds)>=60",
+                      y_start, y_end);
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(bsdb, sql, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -581,15 +593,19 @@ static void load_betterstats_month(int year, int month) {
     sqlite3 *bsdb = nullptr;
     if (sqlite3_open_v2("/mnt/ext1/system/pbreadstats/readstat.db", &bsdb, SQLITE_OPEN_READONLY, nullptr) == 0 && bsdb) {
         sqlite3_busy_timeout(bsdb, 2000);
+        int next_y = (month == 12) ? (year + 1) : year;
+        int next_m = (month == 12) ? 1 : (month + 1);
+        long long m_start = bs_local_month_start(year, month);
+        long long m_end = bs_local_month_start(next_y, next_m);
         char sql[512];
         std::snprintf(sql, sizeof(sql),
                       "SELECT CAST(strftime('%%d',s.end_time,'unixepoch','localtime') AS INTEGER), "
                       "MIN(IFNULL(b.title,'?')), SUM(s.active_seconds), s.fast_hash, MAX(IFNULL(b.cover,'')) "
                       "FROM sessions s LEFT JOIN books b ON b.fast_hash=s.fast_hash "
-                      "WHERE strftime('%%Y-%%m',s.end_time,'unixepoch','localtime')='%04d-%02d' "
+                      "WHERE s.end_time >= %lld AND s.end_time < %lld "
                       "GROUP BY 1, s.fast_hash "
                       "HAVING SUM(s.active_seconds)>=60 ORDER BY 1, 3 DESC",
-                      year, month);
+                      m_start, m_end);
         sqlite3_stmt *stmt = nullptr;
         if (sqlite3_prepare_v2(bsdb, sql, -1, &stmt, nullptr) == 0 && stmt) {
             while (sqlite3_step(stmt) == SQLITE_ROW) {

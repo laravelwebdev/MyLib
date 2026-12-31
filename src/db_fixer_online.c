@@ -2456,6 +2456,10 @@ static void ensure_readstat_ddl(sqlite3 *sdb)
         "CREATE INDEX IF NOT EXISTS idx_sessions_end_time ON sessions(end_time);";
     sqlite3_exec(sdb, ddl, NULL, NULL, NULL);
     ensure_dirty_column(sdb, "sessions");
+    sqlite3_exec(sdb,
+                 "CREATE INDEX IF NOT EXISTS idx_sessions_dirty"
+                 " ON sessions(dirty) WHERE dirty = 1;",
+                 NULL, NULL, NULL);
     ensure_dirty_column(sdb, "books");
     ensure_dirty_column(sdb, "retired_hashes");
 }
@@ -3168,7 +3172,7 @@ static int cf_sync_readstat(cf_http_session *sess, const char *explorer_path,
             " 'fast_hash',fast_hash,'start_time',start_time,'end_time',end_time,"
             " 'active_seconds',active_seconds,'pages_start',pages_start,"
             " 'pages_end',pages_end,'recovered',recovered,'sleep_end',sleep_end,'pages_read',pages_read)"
-            " FROM sessions WHERE IFNULL(dirty, 1) = 1";
+            " FROM sessions WHERE dirty = 1";
         const char *q_book =
             "SELECT json_object("
             " 'fast_hash',fast_hash,'title',title,'author',author,'cover',cover,"
