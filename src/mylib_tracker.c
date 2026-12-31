@@ -23,11 +23,12 @@
 #define LOCKFILE    "/tmp/mylib-tracker.lock"
 #define PROC_ROOT   "/proc"
 
-#define POLL_SECONDS              300
+#define POLL_SECONDS              15
 #define IDLE_POLL_SECONDS         1800
 #define IDLE_AFTER_SECONDS        1800
+#define SLEEP_POLL_WINDOW_SECONDS 5400
 #define FALLBACK_POLL_SECONDS     300
-#define NO_INOTIFY_READ_POLL_SEC  60
+#define NO_INOTIFY_READ_POLL_SEC  15
 #define NO_INOTIFY_IDLE_POLL_SEC  300
 #define INOTIFY_RETRY_SECONDS     300
 #define DEBOUNCE_SECONDS      4
@@ -68,7 +69,6 @@ typedef struct {
     int64_t mark_wall, mark_mono;
     int64_t bt_gap_prev;
     int bt_gap_valid;
-    int64_t sleep_pending_frac;
     int64_t sleep_unsaved;
     int64_t sleep_total;
     int sleep_loaded;
@@ -459,24 +459,24 @@ static int flush_sleep_if_dirty(tracker *t, int force)
     return -1;
 }
 
-/* Tracks CPU suspend duration accurately in RAM (including short sleeps < 15 min)
- * while persisting to flash only on deep sleeps, inside session write commits, or
- * on clean shutdown. Prefers CLOCK_BOOTTIME - CLOCK_MONOTONIC (immune to NTP jumps)
- * and falls back to wall-vs-monotonic with jump rejection and adaptive poll bound. */
+/* Tracks deep CPU suspend periods (>= DEEP_SLEEP_SECONDS) in RAM and ignores
+ * brief E-Ink page-turn autosuspends so active reading is not deducted.
+ * Persists to flash on deep sleeps, inside session write commits, or on
+ * clean shutdown. Prefers CLOCK_BOOTTIME - CLOCK_MONOTONIC (immune to NTP
+ * jumps) and falls back to wall-vs-monotonic with jump rejection. */
 static int64_t note_sleep(tracker *t, int poll_seconds)
 {
     if (!t->sleep_loaded) {
         t->sleep_total = meta_get(t, "sleep_total", 0);
         t->sleep_loaded = 1;
         t->sleep_unsaved = 0;
-        t->sleep_pending_frac = 0;
     }
 
     int64_t bt_gap = 0;
     if (pb_boottime_gap_seconds(&bt_gap)) {
         if (t->bt_gap_valid && bt_gap > t->bt_gap_prev) {
             int64_t slept = bt_gap - t->bt_gap_prev;
-            if (slept > 0 && slept <= MAX_PLAUSIBLE_SLEEP) {
+            if (slept >= DEEP_SLEEP_SECONDS && slept <= MAX_PLAUSIBLE_SLEEP) {
                 t->sleep_total += slept;
                 t->sleep_unsaved += slept;
             }
@@ -499,31 +499,17 @@ static int64_t note_sleep(tracker *t, int poll_seconds)
         const int64_t diff = dw - dm;
         if (diff < -60 || diff > MAX_PLAUSIBLE_SLEEP) {
             /* Reject implausible backward/forward NTP clock jumps */
-            t->sleep_pending_frac = 0;
             t->mark_wall = wall;
             t->mark_mono = mono;
             return t->sleep_total;
         }
-        if (dm <= 2 * (int64_t)poll_seconds) {
-            if (diff > 0) {
-                t->sleep_pending_frac += diff;
-                if (t->sleep_pending_frac >= 1) {
-                    int64_t add = t->sleep_pending_frac;
-                    t->sleep_pending_frac = 0;
-                    t->sleep_total += add;
-                    t->sleep_unsaved += add;
-                }
-            }
-            t->mark_wall = wall;
-            t->mark_mono = mono;
-        } else {
-            t->mark_wall = wall;
-            t->mark_mono = mono;
+        if (dm <= 2 * (int64_t)poll_seconds && diff >= DEEP_SLEEP_SECONDS) {
+            t->sleep_total += diff;
+            t->sleep_unsaved += diff;
         }
-    } else {
-        t->mark_wall = wall;
-        t->mark_mono = mono;
     }
+    t->mark_wall = wall;
+    t->mark_mono = mono;
     return t->sleep_total;
 }
 
@@ -694,6 +680,26 @@ static int page_jump(int64_t span, int pages)
 {
     return pages >= JUMP_MIN_PAGES &&
            (int64_t)pages * SECONDS_PER_PAGE_MIN > span;
+}
+
+/* Deducts deep sleep since prev_sleep, ignoring sleep occurring after
+ * position_ts was saved so a long cover-shut never cancels prior reading. */
+static int64_t awake_span(int64_t raw_span, int64_t position_ts,
+                          int64_t sleep_total, int64_t prev_sleep)
+{
+    int64_t span = raw_span;
+    int64_t asleep = (prev_sleep >= 0 && sleep_total > prev_sleep)
+                         ? (sleep_total - prev_sleep)
+                         : 0;
+    const int64_t after = (int64_t)time(NULL) - position_ts;
+    if (asleep > 0 && after > 0)
+        asleep -= after < asleep ? after : asleep;
+    if (asleep > 0) {
+        span -= asleep;
+        if (span < 0)
+            span = 0;
+    }
+    return span;
 }
 
 static int insert_session(tracker *t, const pb_state *s, int64_t start_time,
@@ -979,15 +985,12 @@ static void close_previous_session(tracker *t, const pb_state *s, int64_t sleep_
     if (!found || row_end >= s->position_ts)
         return;
 
-    int64_t span = s->position_ts - row_end;
-    if (prev_sleep >= 0 && sleep_total > prev_sleep) {
-        span -= (sleep_total - prev_sleep);
-        if (span < 0) span = 0;
-    }
+    const int64_t raw_span = s->position_ts - row_end;
+    const int64_t span = awake_span(raw_span, s->position_ts, sleep_total, prev_sleep);
     const int has_pages = pages_end >= 0;
     const int delta = has_pages ? s->cpage - pages_end : -1;
     int64_t active = has_pages && delta < 0 ? 0 : credited(span, delta);
-    if (page_jump(span, delta))
+    if (page_jump(raw_span, delta))
         active = 0;
     if (active <= 0)
         return;
@@ -1083,25 +1086,13 @@ static int tracker_observe(tracker *t, const pb_state *s, int64_t sleep_total)
     }
 
     if (s->position_ts > t->cur_pos_ts) {
-        int64_t span = s->position_ts - t->cur_pos_ts;
-        int64_t asleep = sleep_total - t->cur_sleep;
-        if (asleep < 0)
-            asleep = 0;
-
-        /* Do not subtract suspend time that happened after position_ts was saved. */
-        const int64_t after = (int64_t)time(NULL) - s->position_ts;
-        if (asleep > 0 && after > 0)
-            asleep -= after < asleep ? after : asleep;
-        if (asleep > 0) {
-            span -= asleep;
-            if (span < 0)
-                span = 0;
-        }
+        const int64_t raw_span = s->position_ts - t->cur_pos_ts;
+        const int64_t span = awake_span(raw_span, s->position_ts, sleep_total, t->cur_sleep);
 
         const int delta = s->cpage - t->cur_pages;
         const int delta_fwd = delta > 0 ? delta : 0;
         int64_t gap = delta < 0 ? 0 : credited(span, delta);
-        if (page_jump(span, delta))
+        if (page_jump(raw_span, delta))
             gap = 0;
         const int pages = gap > 0 ? delta_fwd : 0;
 
@@ -1378,11 +1369,15 @@ int mylib_tracker_run(void)
             }
             last_read = loop_mono;
         }
+        if (flush_sleep_if_dirty(&t, 0) > 0)
+            t.sleep_unsaved = 0;
         const int is_active = (t.cur_book > 0 && t.last_activity_ts > 0 &&
                                loop_act - t.last_activity_ts < IDLE_AFTER_SECONDS);
+        const int sleep_poll_active = (t.cur_book > 0 && t.last_activity_ts > 0 &&
+                                       loop_act - t.last_activity_ts < SLEEP_POLL_WINDOW_SECONDS);
         last_poll_sec = (wfd < 0)
             ? (is_active ? NO_INOTIFY_READ_POLL_SEC : NO_INOTIFY_IDLE_POLL_SEC)
-            : (is_active ? POLL_SECONDS : IDLE_POLL_SECONDS);
+            : (sleep_poll_active ? POLL_SECONDS : IDLE_POLL_SECONDS);
         db_changed = wait_for_library_change(wfd, last_poll_sec);
         if (db_changed < 0 && wfd >= 0) {
             close(wfd);
